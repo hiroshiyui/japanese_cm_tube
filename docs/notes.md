@@ -56,6 +56,9 @@
         * `confidence`（`0.0–1.0`）
         * `reason`（`str`）
     * 判定結果以 `source="llm_text"` 寫入 `data/state.db`；早期由 Gemini 判定的紀錄為 `gemini_text`，仍會沿用。
+    * 非日文說明扣分（`apply_language_penalty`）：判定為官方時，若影片說明的非日文比例超過 50%，`confidence` 會乘以 `1 - (比例 - 0.5)`，例如 80% 時為 `×0.7`、100% 時為 `×0.5`，並在 `reason` 註明。以預設門檻而言，比例超過約 80% 的影片會落入 `review`。
+        * 計算時忽略網址、數字與符號；日文每字、其他語言每詞各計 1 單位，少於 10 單位則不扣分；沒有假名的漢字視為中文。
+        * 判定為非官方的影片不扣分，以免明確的 `rejected` 被改列為 `review`。
     * 判定規則（`decide_classification`）：
         * `approved`：`is_jp_brand_official` 且非 `is_reupload_or_compilation`，且 `confidence >= 0.7`（`--approve-threshold`）。
         * `rejected`：`非官方且疑似側錄/合輯，且 confidence >= 0.7`，或 `非官方且 confidence >= 0.85`。
@@ -147,7 +150,7 @@ YouTube 原生搜尋沒有「僅限官方頻道」或「依上傳者國家篩選
 
 * 類似[這支沒有標註 CM 的影片](https://www.youtube.com/watch?v=eJSeWRqbXlY)這類標題／說明完全沒寫「CM 動画」、頻道也沒有相關描述的作品，在純關鍵字搜尋階段就會成為漏網之魚（除非該頻道已加入白名單，改由 `uploads` 清單直接追蹤）。
 * 早期觀察到使用「CM 動画」會匹配同時出現兩者的影片，而單用 `"CM"` 有時反而不會列出含「動画」的結果，可能是搜尋排序限制或結果截斷。
-* Gemma 的 `confidence` 幾乎都是 `1.0`，鑑別度很低：很少影片會落入 `review`，`--auto-allowlist` 的 `0.92` 門檻也幾乎沒有篩選作用。同步播放清單前應人工檢查 `approved` 清單。
+* 除非觸發非日文說明扣分，Gemma 的 `confidence` 幾乎都是 `1.0`，鑑別度很低：很少影片會落入 `review`，`--auto-allowlist` 的 `0.92` 門檻也幾乎沒有篩選作用。同步播放清單前應人工檢查 `approved` 清單。
 * 快取優先於白名單與黑名單：更新名單或更換模型後，`data/state.db` 中已有判定的影片（包含 `review`）不會重新評估，需先刪除對應紀錄。
 * 若要進一步自動化為每月無人值守排程，尚需決定執行平台（例如本機 cron/systemd 或 GitHub Actions）與 `YT_REFRESH_TOKEN` 的秘密管理方式；執行環境也需能連上本機 `llama-server`。
 * 若批次長期保存資料，需留意 YouTube API 服務條款對快取效期與著作權的邊界。

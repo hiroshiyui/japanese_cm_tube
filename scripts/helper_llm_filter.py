@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -11,6 +12,18 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 DEFAULT_LLM_BASE_URL = "http://127.0.0.1:8080"
+
+# Official verdicts lose confidence once more than this share of the video
+# description is non-Japanese. Shorter descriptions are too small to judge.
+MAX_NON_JAPANESE_SHARE = 0.5
+MIN_DESCRIPTION_UNITS = 10
+
+URL_PATTERN = re.compile(r"https?://\S+|www\.\S+|\S+@\S+|[\w-]+(?:\.[\w-]+)+(?:/\S*)?", re.ASCII)
+KANA_PATTERN = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\uff66-\uff9f]")
+JAPANESE_PATTERN = re.compile(
+    r"[\u3005\u3041-\u309f\u30a1-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]"
+)
+WORD_PATTERN = re.compile(r"[^\W\d_]+")
 
 TEXT_SYSTEM_INSTRUCTION = """\
 You evaluate YouTube videos and channels to decide whether a video is an official
@@ -44,6 +57,45 @@ class TextClassification(BaseModel):
         json_schema_extra={"enum": [step / 20 for step in range(21)]},
     )
     reason: str
+
+
+def non_japanese_share(text: str) -> float:
+    """Return the non-Japanese share of text (0.0-1.0), ignoring URLs, digits, and symbols.
+
+    Each Japanese character and each word in another script counts as one unit.
+    Kanji without any kana is treated as Chinese. Text shorter than
+    MIN_DESCRIPTION_UNITS returns 0.0.
+    """
+    text = URL_PATTERN.sub(" ", text)
+    japanese = len(JAPANESE_PATTERN.findall(text))
+    total = japanese + len(WORD_PATTERN.findall(JAPANESE_PATTERN.sub(" ", text)))
+    if total < MIN_DESCRIPTION_UNITS:
+        return 0.0
+    if not KANA_PATTERN.search(text):
+        return 1.0
+    return 1.0 - japanese / total
+
+
+def apply_language_penalty(
+    text_result: TextClassification, description: str
+) -> TextClassification:
+    """Lower the confidence of an official verdict if the description is mostly non-Japanese.
+
+    Non-official verdicts are left alone: foreign text supports them, and lowering
+    their confidence would move clear rejections to review.
+    """
+    share = non_japanese_share(description)
+    if not text_result.is_jp_brand_official or share <= MAX_NON_JAPANESE_SHARE:
+        return text_result
+    return text_result.model_copy(
+        update={
+            "confidence": text_result.confidence * (1.0 - (share - MAX_NON_JAPANESE_SHARE)),
+            "reason": (
+                f"{text_result.reason} [Confidence lowered: "
+                f"description is {share:.0%} non-Japanese]"
+            ),
+        }
+    )
 
 
 def decide_classification(
@@ -163,10 +215,11 @@ class LocalCMClassifier:
         )
         choice = self._chat(prompt)
         try:
-            return TextClassification.model_validate_json(choice["message"]["content"] or "")
+            result = TextClassification.model_validate_json(choice["message"]["content"] or "")
         except ValidationError:
             return self._needs_review(
                 payload["video_id"],
                 f"Local LLM returned an invalid classification "
                 f"(finish_reason: {choice.get('finish_reason')}).",
             )
+        return apply_language_penalty(result, candidate.get("description", ""))
