@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Monthly pipeline to collect official Japanese CMs and add them to a private YouTube playlist.
 
-Pipeline stages (aligned with docs/搜尋日本官方廣告.md):
+Pipeline stages (aligned with docs/notes.md):
   1. Coarse fetch via YouTube Data API v3 search.list (+ allowlisted channels' uploads).
   2. Batch enrichment (videos.list & channels.list), exact-month filtering,
      incremental SQLite deduplication, allowlist/denylist & heuristic pre-filtering.
