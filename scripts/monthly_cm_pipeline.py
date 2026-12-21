@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+import tomllib
 from typing import Any
 
 from googleapiclient.discovery import build
@@ -25,6 +26,7 @@ from googleapiclient.discovery import build
 try:
     from .helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
     from .helper_llm_filter import (
+        MAX_NON_JAPANESE_SHARE,
         LocalCMClassifier,
         decide_classification,
     )
@@ -41,6 +43,7 @@ try:
 except ImportError:
     from helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
     from helper_llm_filter import (
+        MAX_NON_JAPANESE_SHARE,
         LocalCMClassifier,
         decide_classification,
     )
@@ -58,7 +61,10 @@ except ImportError:
 JST = timezone(timedelta(hours=9))
 DEFAULT_QUERY = "CM|TVCM|WebCM -総集編 -まとめ -CM集"
 DEFAULT_OUTPUT_DIR = "outputs"
+DEFAULT_CONFIG_PATH = "config.toml"
 DEFAULT_PLAYLIST_PREFIX = "日本の公式CM集"
+# Options that only make sense for a single run, so the config file may not set them.
+CLI_ONLY_OPTIONS = {"help", "config", "month", "dry_run", "interactive_auth", "playlist_title"}
 YEAR_MONTH_PATTERN = re.compile(r"^(?P<year>\d{4})-(?P<month>\d{1,2})$")
 ISO_DURATION_PATTERN = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
@@ -684,6 +690,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Collect previous-month official Japanese CMs and save to a private YouTube playlist."
     )
     parser.add_argument(
+        "--config",
+        help=f"TOML file with preferred options (default: {DEFAULT_CONFIG_PATH}, if it exists).",
+    )
+    parser.add_argument(
         "--month",
         help="Target month in YYYY-MM format (default: previous calendar month in JST).",
     )
@@ -729,6 +739,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Minimum adjusted confidence to approve a video for the playlist (default: 0.7).",
     )
     parser.add_argument(
+        "--max-non-japanese-share",
+        type=float,
+        default=MAX_NON_JAPANESE_SHARE,
+        help=(
+            "Lower the confidence of official verdicts when more than this share of the "
+            f"video description is non-Japanese (default: {MAX_NON_JAPANESE_SHARE})."
+        ),
+    )
+    parser.add_argument(
         "--max-ai-calls",
         type=int,
         default=3000,
@@ -736,12 +755,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--skip-ai",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Skip local LLM calls (allowlist/denylist/heuristic only; others marked review).",
     )
     parser.add_argument(
         "--auto-allowlist",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Automatically append very high-confidence (>=0.92) official channels to allowlist.",
     )
     parser.add_argument(
@@ -809,9 +830,53 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def load_config(path: str, parser: argparse.ArgumentParser) -> dict[str, Any]:
+    """Read preferred options from a TOML file, checking names, types, and choices.
+
+    Keys are the long option names with underscores, e.g. `max_pages`.
+    """
+    with open(path, mode="rb") as handle:
+        config = tomllib.load(handle)
+
+    actions = {a.dest: a for a in parser._actions if a.dest not in CLI_ONLY_OPTIONS}
+    for key, value in config.items():
+        if key in CLI_ONLY_OPTIONS:
+            raise ValueError(f"'{key}' can only be set on the command line.")
+        if key not in actions:
+            raise ValueError(f"unknown option '{key}'. Available: {', '.join(actions)}.")
+        action = actions[key]
+        if isinstance(action, argparse.BooleanOptionalAction):
+            expected: type = bool
+        else:
+            expected = action.type or str
+        if expected is float and type(value) is int:
+            value = config[key] = float(value)
+        if type(value) is not expected:
+            raise ValueError(
+                f"'{key}' must be of type {expected.__name__}, got {value!r}."
+            )
+        if action.choices and value not in action.choices:
+            raise ValueError(
+                f"'{key}' must be one of {', '.join(action.choices)}, got {value!r}."
+            )
+    return config
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse options; the command line overrides the config file, which overrides defaults."""
     parser = build_arg_parser()
-    args = parser.parse_args(argv)
+    config_path = parser.parse_args(argv).config
+    if config_path or os.path.exists(DEFAULT_CONFIG_PATH):
+        config_path = config_path or DEFAULT_CONFIG_PATH
+        try:
+            parser.set_defaults(**load_config(config_path, parser))
+        except (OSError, ValueError) as exc:
+            parser.error(f"config file '{config_path}': {exc}")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     logger = get_logger()
 
     try:
@@ -894,7 +959,10 @@ def main(argv: list[str] | None = None) -> int:
                     for v in enriched
                 )
                 if needs_ai:
-                    classifier = LocalCMClassifier(logger=logger)
+                    classifier = LocalCMClassifier(
+                        max_non_japanese_share=args.max_non_japanese_share,
+                        logger=logger,
+                    )
 
             results, stats = classify_candidates(
                 enriched,

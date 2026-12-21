@@ -77,7 +77,9 @@ def non_japanese_share(text: str) -> float:
 
 
 def apply_language_penalty(
-    text_result: TextClassification, description: str
+    text_result: TextClassification,
+    description: str,
+    max_share: float = MAX_NON_JAPANESE_SHARE,
 ) -> TextClassification:
     """Lower the confidence of an official verdict if the description is mostly non-Japanese.
 
@@ -85,11 +87,11 @@ def apply_language_penalty(
     their confidence would move clear rejections to review.
     """
     share = non_japanese_share(description)
-    if not text_result.is_jp_brand_official or share <= MAX_NON_JAPANESE_SHARE:
+    if not text_result.is_jp_brand_official or share <= max_share:
         return text_result
     return text_result.model_copy(
         update={
-            "confidence": text_result.confidence * (1.0 - (share - MAX_NON_JAPANESE_SHARE)),
+            "confidence": text_result.confidence * (1.0 - (share - max_share)),
             "reason": (
                 f"{text_result.reason} [Confidence lowered: "
                 f"description is {share:.0%} non-Japanese]"
@@ -133,6 +135,7 @@ class LocalCMClassifier:
         base_url: str | None = None,
         max_retries: int = 2,
         timeout: float = 300.0,
+        max_non_japanese_share: float = MAX_NON_JAPANESE_SHARE,
         logger=None,
     ) -> None:
         self.base_url = (
@@ -140,6 +143,7 @@ class LocalCMClassifier:
         ).rstrip("/")
         self.max_retries = max_retries
         self.timeout = timeout
+        self.max_non_japanese_share = max_non_japanese_share
         self.logger = logger
 
     def _chat(self, prompt: str) -> dict[str, Any]:
@@ -222,4 +226,6 @@ class LocalCMClassifier:
                 f"Local LLM returned an invalid classification "
                 f"(finish_reason: {choice.get('finish_reason')}).",
             )
-        return apply_language_penalty(result, candidate.get("description", ""))
+        return apply_language_penalty(
+            result, candidate.get("description", ""), self.max_non_japanese_share
+        )
