@@ -22,6 +22,7 @@ import tomllib
 from typing import Any
 
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 try:
     from .helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
@@ -587,8 +588,13 @@ def write_results_csv(
     return output_path
 
 
-def find_or_create_private_playlist(youtube, title: str, description: str = "") -> str:
-    """Find an existing playlist by exact title or create a new PRIVATE playlist."""
+def find_or_create_private_playlist(
+    youtube, title: str, description: str = ""
+) -> tuple[str, bool]:
+    """Find an existing playlist by exact title or create a new PRIVATE playlist.
+
+    Returns (playlist_id, whether it was just created).
+    """
     page_token: str | None = None
     while True:
         response = (
@@ -598,7 +604,7 @@ def find_or_create_private_playlist(youtube, title: str, description: str = "") 
         )
         for item in response.get("items", []):
             if item.get("snippet", {}).get("title") == title:
-                return item["id"]
+                return item["id"], False
         page_token = response.get("nextPageToken")
         if not page_token:
             break
@@ -611,7 +617,34 @@ def find_or_create_private_playlist(youtube, title: str, description: str = "") 
         body["snippet"]["description"] = description
 
     created = youtube.playlists().insert(part="snippet,status", body=body).execute()
-    return created["id"]
+    return created["id"], True
+
+
+def add_video_to_playlist(
+    youtube, playlist_id: str, video_id: str, not_found_retries: int = 0
+) -> None:
+    """Add a video to a playlist.
+
+    YouTube can answer playlistNotFound for a few seconds after creating a playlist;
+    not_found_retries is how often to wait and try again in that case.
+    """
+    request = youtube.playlistItems().insert(
+        part="snippet",
+        body={
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            }
+        },
+    )
+    for attempt in range(not_found_retries + 1):
+        try:
+            request.execute()
+            return
+        except HttpError as exc:
+            if "playlistNotFound" not in str(exc) or attempt == not_found_retries:
+                raise
+            time.sleep(2**attempt)
 
 
 def get_existing_playlist_video_ids(youtube, playlist_id: str) -> set[str]:
@@ -652,8 +685,9 @@ def sync_private_playlist(
     Returns (playlist_id, added_count, skipped_existing_count).
     """
     approved = [row for row in results if row["decision"] == "approved"]
-    playlist_id = find_or_create_private_playlist(youtube, title, description)
-    existing_ids = get_existing_playlist_video_ids(youtube, playlist_id)
+    playlist_id, created = find_or_create_private_playlist(youtube, title, description)
+    # A new playlist is empty, and listing it right away can fail with playlistNotFound.
+    existing_ids = set() if created else get_existing_playlist_video_ids(youtube, playlist_id)
 
     added = 0
     skipped = 0
@@ -665,15 +699,9 @@ def sync_private_playlist(
                 logger.info("Skip existing video in playlist '%s': %s", playlist_id, vid)
             continue
 
-        youtube.playlistItems().insert(
-            part="snippet",
-            body={
-                "snippet": {
-                    "playlistId": playlist_id,
-                    "resourceId": {"kind": "youtube#video", "videoId": vid},
-                }
-            },
-        ).execute()
+        add_video_to_playlist(
+            youtube, playlist_id, vid, not_found_retries=5 if created and added == 0 else 0
+        )
         existing_ids.add(vid)
         state.mark_added_to_playlist(vid, playlist_id)
         added += 1
