@@ -10,13 +10,14 @@
 
 ## 環境需求與安裝
 
-本專案使用 Python 3.13 與專案目錄下的 `./virtualenv`。
+本專案使用 Python 3.13 與專案目錄下的 `./virtualenv`。首次使用請先建立虛擬環境，再安裝相依套件：
 
 ```bash
+python3.13 -m venv virtualenv
 make install
 ```
 
-（實際執行 `./virtualenv/bin/pip install -r requirements.txt`，安裝 `google-api-python-client`、`google-auth-oauthlib`、`google-genai`、`pydantic`。）
+（實際執行 `./virtualenv/bin/pip install -r requirements.txt`，安裝 `google-api-python-client`、`google-auth-oauthlib`、`pydantic`。）
 
 ## 設定（`.env_yt_api`）
 
@@ -32,8 +33,7 @@ cp .env_yt_api.example .env_yt_api
 | `YT_CLIENT_ID` | Google OAuth 2.0 Client ID（建立／寫入私人播放清單） |
 | `YT_CLIENT_SECRET` | Google OAuth 2.0 Client Secret |
 | `YT_REFRESH_TOKEN` | 選填；無頭／排程環境可直接使用 refresh token，免互動授權 |
-| `GEMINI_API_KEY` | Gemini API 金鑰（以文字與頻道中繼資料分類非白名單候選影片） |
-| `GEMINI_MODEL` | 選填；預設 `gemini-2.5-flash` |
+| `LLM_BASE_URL` | 選填；本機 `llama-server` 位址，預設 `http://127.0.0.1:8080` |
 
 ## 使用方式
 
@@ -45,13 +45,23 @@ make auth_youtube
 
 透過本機 `http://127.0.0.1:5566/` 完成授權並將憑證存入 `.yt_token.json`（權限 `0600`，已列入 `.gitignore`）。
 
-### 2. 月度官方 CM 管線
+### 2. 啟動本機 LLM
+
+影片分類使用本機 `llama-server`（llama.cpp）與 Gemma 4 12B，不需 API 金鑰。預設沿用 `~/MyProjects/ShioRamen` 的執行檔與模型，約需 8 GB VRAM。請在另一個終端機執行並保持開啟：
+
+```bash
+make start_llm_server
+```
+
+可用 `SHIORAMEN_DIR`、`LLM_SERVER`、`LLM_MODEL`、`LLM_PORT` 覆寫路徑與連接埠；更改連接埠時請同步設定 `LLM_BASE_URL`。
+
+### 3. 月度官方 CM 管線
 
 預設鎖定**上一個日曆月（JST）**，依序執行：
 
 1. 透過 YouTube Data API v3 `search.list`（`relevanceLanguage=ja`、`regionCode=JP`、`videoDuration=short`、`±1` 天緩衝）與白名單頻道 `uploads` 清單抓取候選影片。
 2. 批次補齊 `videos.list` / `channels.list`，精確過濾目標月份與片長（預設 `5–240` 秒），並以 SQLite（`data/state.db`）去重，套用白名單、黑名單與標題關鍵字初篩。
-3. 僅對未命中上述規則的新候選呼叫 Gemini API，依頻道與影片文字中繼資料進行結構化 JSON 判別；低信心影片標記為 `review` 供人工複核（不以縮圖進行自動過濾）。
+3. 僅對未命中上述規則的新候選呼叫本機 LLM，依頻道與影片文字中繼資料進行結構化 JSON 判別；低信心影片標記為 `review` 供人工複核（不以縮圖進行自動過濾）。
 4. 輸出驗證用 Markdown 文件與 CSV，並將 `approved` 影片冪等加入**私人**播放清單（預設標題 `Japanese CM YYYY-MM`）。
 
 常用 `Makefile` 指令：
@@ -73,14 +83,16 @@ make run_year_month_pipeline YEAR=2026 MONTH=11
 * `--embed-style {iframe,thumbnail,both}`：預設 `iframe`（內嵌 YouTube 播放器）；若要在 GitHub 等會移除 `<iframe>` 的環境預覽，可改用 `thumbnail`。
 * 成本護欄：`--max-pages`（預設 `10`）、`--max-ai-calls`（預設 `300`）、`--skip-ai`。
 
-### 3. 將既有 CSV 轉為 Markdown 驗證文件
+### 4. 將既有 CSV 轉為 Markdown 驗證文件
 
 ```bash
 make csv_to_markdown CSV=archives/2018-06-original.csv
 make csv_to_markdown CSV=archives/2018-06-original.csv OUT=outputs/2018-06.md EMBED=thumbnail
 ```
 
-### 4. 獨立腳本
+未指定 `OUT` 時，會輸出至與 CSV 相同路徑的 `.md` 檔。
+
+### 5. 獨立腳本
 
 ```bash
 # 單純抓取影片清單並存為 CSV（預設今天，另支援 this_month / last_month / YEAR-MONTH）
@@ -96,15 +108,19 @@ make import_csv_to_youtube_playlist
 make python
 ```
 
+* 抓取腳本的時間區間以 **UTC** 計算（月度管線則為 JST），結果存為專案根目錄下的 `<Unix 時間戳>.csv`。
+* 匯入腳本只會列出專案根目錄下的 `*.csv`，且每次執行都需重新授權（不使用 `.yt_token.json`）；新建播放清單時不會指定隱私狀態，請自行確認。
+
 ## 資料與狀態檔
 
 | 路徑 | 說明 | Git 追蹤 |
 | :--- | :--- | :--- |
 | `data/channel_allowlist.json` | 已知官方頻道白名單（支援字串 ID 或 `{ "channel_id", "name", "note" }`） | 是 |
 | `data/channel_denylist.json` | 已知側錄／搬運頻道黑名單 | 是 |
-| `data/state.db` | SQLite 增量狀態與快取（避免重複呼叫 Gemini） | 否 |
+| `data/state.db` | SQLite 增量狀態與快取（避免重複呼叫 LLM） | 否 |
 | `outputs/` | 月度管線輸出的 Markdown 與 CSV | 否 |
 | `.yt_token.json` | 本機 OAuth Token 快取 | 否 |
+| `japanese_cm_tube.log` | 各腳本共用的執行紀錄 | 否 |
 | `archives/*.csv` | 歷史封存 CSV | 是 |
 
 ## 文件
