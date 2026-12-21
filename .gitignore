@@ -2,7 +2,6 @@
 .env_yt_api
 *.csv
 *.log
-!/archives/*.csv
 __pycache__/
 *.py[cod]
 .yt_token.json

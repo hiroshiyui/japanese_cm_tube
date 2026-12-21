@@ -105,11 +105,10 @@ embed_style = "thumbnail"
 ### 4. 將既有 CSV 轉為 Markdown 驗證文件
 
 ```bash
-make csv_to_markdown CSV=archives/2018-06-original.csv
-make csv_to_markdown CSV=archives/2018-06-original.csv OUT=outputs/2018-06.md EMBED=thumbnail
+make csv_to_markdown CSV=outputs/japanese_cm_2026-11.csv OUT=outputs/2026-11-thumbnails.md EMBED=thumbnail
 ```
 
-未指定 `OUT` 時，會輸出至與 CSV 相同路徑的 `.md` 檔。
+未指定 `OUT` 時，會輸出至與 CSV 相同路徑的 `.md` 檔，並覆寫同名檔案（例如月度管線產生的報表）。
 
 直接開啟檔案或使用編輯器的 Markdown 預覽時，YouTube 會因缺少 HTTP referrer 而拒絕播放內嵌影片（錯誤 153）。請改由本機網頁伺服器預覽（需安裝 `pandoc`；連接埠可用 `PREVIEW_PORT` 覆寫）：
 
@@ -147,7 +146,6 @@ make python
 | `outputs/` | 月度管線輸出的 Markdown 與 CSV | 否 |
 | `.yt_token.json` | 本機 OAuth Token 快取 | 否 |
 | `japanese_cm_tube.log` | 各腳本共用的執行紀錄 | 否 |
-| `archives/*.csv` | 歷史封存 CSV | 是 |
 
 ## 文件
 

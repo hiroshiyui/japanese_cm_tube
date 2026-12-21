@@ -23,7 +23,7 @@ to the current remote branch.
 
 2. **Exclude sensitive or unintended files**
    - Never stage secrets or local environment files (e.g. `.env_yt_api`, tokens,
-     credentials), generated outputs (e.g. `*.csv` outside `archives/`, `*.log`),
+     credentials), generated outputs (e.g. `*.csv`, `*.log`, `outputs/`),
      caches (`__pycache__/`), or virtual environments (`virtualenv/`).
    - If such a file appears untracked or modified, leave it out and flag it to
      the user.
