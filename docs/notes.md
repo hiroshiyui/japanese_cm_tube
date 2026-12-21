@@ -13,7 +13,7 @@
 1. 建立「頻道 × 影片」的判斷模型，區分官方品牌與側錄／搬運。
 1. 進行初步資料清理與快取去重。
 1. 累積「公式（官方）」頻道白名單，後續優先追蹤官方頻道上傳清單。
-1. 僅將確認為官方的 CM 影片依月份建立 YouTube **私人**播放清單。
+1. 僅將確認為官方的 CM 影片依季節（或月份）建立 YouTube **私人**播放清單。
 1. （後續延伸）依品牌或主題進一步分類。
 
 ### 判斷「公式（官方）」頻道的核心訊號
@@ -37,9 +37,11 @@
 
 ### 三段式過濾管線與預設參數
 
+以下為內建預設值，可由 [config.toml](../config.toml) 或命令列選項覆寫。
+
 1. **Stage 1 — 粗篩抓取（YouTube Data API v3）**
     * 目標區間預設為**上一個日曆月（JST）**，可透過 `--month YYYY-MM` 指定。
-    * `search.list` 預設查詢 `--query "CM|TVCM|WebCM -総集編 -まとめ -CM集"`，帶入 `relevanceLanguage=ja`、`regionCode=JP`、`type=video`、`videoDuration=short`、`order=date`、`maxResults=50`，並加 `--buffer-days 1` 緩衝；最多抓取 `--max-pages 10` 頁。
+    * `search.list` 預設查詢 `--query "CM|TVCM|WebCM -総集編 -まとめ -CM集"`，帶入 `relevanceLanguage=ja`、`regionCode=JP`、`type=video`、`videoDuration=short`、`order=date`、`maxResults=50`，並加 `--buffer-days 1` 緩衝；目標區間以 `--window-days 4` 切成多段分別搜尋，每段最多抓取 `--max-pages 10` 頁。
     * 同時透過低配額的 `channels.list` + `playlistItems.list` 追蹤白名單頻道的 `uploads` 播放清單（每頻道最多 2 頁、約 100 支最新影片），並以 `video_id` 合併去重。
 2. **Stage 2 — 批次補齊與前置篩選**
     * 以每批 50 筆呼叫 `videos.list`（`snippet,statistics,contentDetails`）與 `channels.list`（`snippet`）。
@@ -56,7 +58,7 @@
         * `confidence`（`0.0–1.0`）
         * `reason`（`str`）
     * 判定結果以 `source="llm_text"` 寫入 `data/state.db`；早期由 Gemini 判定的紀錄為 `gemini_text`，仍會沿用。
-    * 非日文說明扣分（`apply_language_penalty`）：判定為官方時，若影片說明的非日文比例超過 50%，`confidence` 會乘以 `1 - (比例 - 0.5)`，例如 80% 時為 `×0.7`、100% 時為 `×0.5`，並在 `reason` 註明。以預設門檻而言，比例超過約 80% 的影片會落入 `review`。
+    * 非日文說明扣分（`apply_language_penalty`）：判定為官方時，若影片說明的非日文比例超過 50%（`--max-non-japanese-share`），`confidence` 會乘以 `1 - (比例 - 0.5)`，例如 80% 時為 `×0.7`、100% 時為 `×0.5`，並在 `reason` 註明。以預設門檻而言，比例超過約 80% 的影片會落入 `review`。
         * 計算時忽略網址、數字與符號；日文每字、其他語言每詞各計 1 單位，少於 10 單位則不扣分；沒有假名的漢字視為中文。
         * 判定為非官方的影片不扣分，以免明確的 `rejected` 被改列為 `review`。
     * 判定規則（`decide_classification`）：
@@ -68,12 +70,13 @@
 4. **輸出與私人播放清單同步**
     * 預設 `--output-format both`，輸出 `outputs/japanese_cm_YYYY-MM.md` 與相容舊版欄位的 `.csv`（12 個基礎欄位加上 `duration_seconds`、`decision`、`confidence`、`source`、`is_jp_brand_official`、`is_reupload_or_compilation`、`reason`）。
     * Markdown 驗證文件依 `Approved`、`Needs Review`、`Rejected`（預設收合於 `<details>`）分組，預設使用 `--embed-style iframe` 內嵌播放器，另支援 `thumbnail`（GitHub 相容顯示連結）與 `both`。
-    * 播放清單標題預設為 `Japanese CM YYYY-MM`，建立時明確設定 `privacyStatus: "private"`，並比對既有 `playlistItems` 以確保重跑冪等。
+    * YouTube 會拒絕播放沒有 HTTP referrer 的內嵌影片（錯誤 153），因此以 `make preview_markdown` 將 Markdown 轉為 HTML，並由本機網頁伺服器提供預覽。
+    * 播放清單預設以季節為單位（`--playlist-period season`），標題如 `日本の公式CM集 2026年秋`；冬季跨年，標題為 `日本の公式CM集 2026〜2027年冬`。同季各月份依標題找到同一份清單後只補上新影片。可改用 `--playlist-period month` 或以 `--playlist-title` 覆寫，建立時明確設定 `privacyStatus: "private"`，並比對既有 `playlistItems` 以確保重跑冪等。
 
 ### 成本與配額護欄
 
 * **增量快取**：`data/state.db` 記錄已評估的 `video_id`，同月或跨月重跑不會重複呼叫 LLM。
-* **呼叫上限**：`--max-pages 10`（控制 `search.list` 配額）、`--max-ai-calls 300`（控制文字分類上限）。
+* **呼叫上限**：`--max-pages 10`（每段搜尋的頁數，控制 `search.list` 配額）、`--max-ai-calls 3000`（控制文字分類的執行時間）。
 * **降級開關**：支援 `--skip-ai`（僅跑白黑名單與關鍵字規則）與 `--dry-run`（不更動播放清單）。
 
 ## 搜尋與過濾策略（研究整理）
@@ -150,7 +153,8 @@ YouTube 原生搜尋沒有「僅限官方頻道」或「依上傳者國家篩選
 
 * 類似[這支沒有標註 CM 的影片](https://www.youtube.com/watch?v=eJSeWRqbXlY)這類標題／說明完全沒寫「CM 動画」、頻道也沒有相關描述的作品，在純關鍵字搜尋階段就會成為漏網之魚（除非該頻道已加入白名單，改由 `uploads` 清單直接追蹤）。
 * 早期觀察到使用「CM 動画」會匹配同時出現兩者的影片，而單用 `"CM"` 有時反而不會列出含「動画」的結果，可能是搜尋排序限制或結果截斷。
-* 除非觸發非日文說明扣分，Gemma 的 `confidence` 幾乎都是 `1.0`，鑑別度很低：很少影片會落入 `review`，`--auto-allowlist` 的 `0.92` 門檻也幾乎沒有篩選作用。同步播放清單前應人工檢查 `approved` 清單。
+* **搜尋上限與分段**：`search.list` 以 `order=date` 由新到舊回傳，早期版本整月只搜尋一次，10 頁（約 500 筆）用完即停止，導致 2026 年 11 月 1–15 日完全沒有涵蓋。改為分段搜尋後，實測 7 天一段仍會達到上限（11 月上旬每日約 50–100 支），因此預設為 4 天。若仍有時段達到上限，紀錄檔會有警告，報表的 `Truncated search windows` 也會大於 `0`。
+* Gemma 的 `confidence` 鑑別度很低：2026 年 11 月實際判定的 396 支影片中，381 支（96%）為 `1.0`，只有 1 支落入 `review`。因此 `--auto-allowlist` 的 `0.92` 門檻也幾乎沒有篩選作用。同步播放清單前應人工檢查 `approved` 清單。
 * 快取優先於白名單與黑名單：更新名單或更換模型後，`data/state.db` 中已有判定的影片（包含 `review`）不會重新評估，需先刪除對應紀錄。
 * 若要進一步自動化為每月無人值守排程，尚需決定執行平台（例如本機 cron/systemd 或 GitHub Actions）與 `YT_REFRESH_TOKEN` 的秘密管理方式；執行環境也需能連上本機 `llama-server`。
 * 若批次長期保存資料，需留意 YouTube API 服務條款對快取效期與著作權的邊界。

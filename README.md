@@ -59,10 +59,10 @@ make start_llm_server
 
 預設鎖定**上一個日曆月（JST）**，依序執行：
 
-1. 透過 YouTube Data API v3 `search.list`（`relevanceLanguage=ja`、`regionCode=JP`、`videoDuration=short`、`±1` 天緩衝）與白名單頻道 `uploads` 清單抓取候選影片。
+1. 透過 YouTube Data API v3 `search.list`（`relevanceLanguage=ja`、`regionCode=JP`、`videoDuration=short`、`±1` 天緩衝，每 4 天一段分別搜尋）與白名單頻道 `uploads` 清單抓取候選影片。
 2. 批次補齊 `videos.list` / `channels.list`，精確過濾目標月份與片長（預設 `5–240` 秒），並以 SQLite（`data/state.db`）去重，套用白名單、黑名單與標題關鍵字初篩。
-3. 僅對未命中上述規則的新候選呼叫本機 LLM，依頻道與影片文字中繼資料進行結構化 JSON 判別；低信心影片標記為 `review` 供人工複核（不以縮圖進行自動過濾）。
-4. 輸出驗證用 Markdown 文件與 CSV，並將 `approved` 影片冪等加入**私人**播放清單（預設標題 `Japanese CM YYYY-MM`）。
+3. 僅對未命中上述規則的新候選呼叫本機 LLM，依頻道與影片文字中繼資料進行結構化 JSON 判別；判定為官方但影片說明多為非日文時會調降信心分數，低信心影片標記為 `review` 供人工複核（不以縮圖進行自動過濾）。
+4. 輸出驗證用 Markdown 文件與 CSV，並將 `approved` 影片冪等加入**私人**的**季節**播放清單（例如 `日本の公式CM集 2026年秋`）；同一季各月份的執行結果會陸續加入同一份清單。
 
 常用 `Makefile` 指令：
 
@@ -77,11 +77,30 @@ make run_monthly_pipeline
 make run_year_month_pipeline YEAR=2026 MONTH=11
 ```
 
+#### 偏好設定（`config.toml`）
+
+常用選項可寫在專案根目錄的 [config.toml](config.toml)，所有月度管線的 `make` 指令都會套用：
+
+```toml
+playlist_period = "month"
+embed_style = "thumbnail"
+```
+
+* 優先順序：命令列選項 > `config.toml` > 內建預設值。鍵名為選項名稱，並將 `-` 改為 `_`（`--max-pages` → `max_pages`）。
+* 名稱、型別或選項值有誤時，會顯示錯誤並停止執行。
+* `month`、`dry_run`、`interactive_auth`、`playlist_title` 只能在命令列指定；金鑰請放在 `.env_yt_api`。
+* 可用 `--config 檔案路徑` 改用其他設定檔；開關類選項可用 `--no-skip-ai`、`--no-auto-allowlist` 暫時關閉。
+
+#### 命令列選項
+
 直接執行 [scripts/monthly_cm_pipeline.py](scripts/monthly_cm_pipeline.py) 可使用更多選項（完整列表見 `./virtualenv/bin/python scripts/monthly_cm_pipeline.py --help`）：
 
 * `--output-format {both,md,csv}`：預設 `both`（同時輸出 `outputs/japanese_cm_YYYY-MM.md` 與 `.csv`）。
 * `--embed-style {iframe,thumbnail,both}`：預設 `iframe`（內嵌 YouTube 播放器）；若要在 GitHub 等會移除 `<iframe>` 的環境預覽，可改用 `thumbnail`。
-* 成本護欄：`--max-pages`（預設 `10`）、`--max-ai-calls`（預設 `300`）、`--skip-ai`。
+* `--playlist-period {season,month}`：預設 `season`（春 3–5 月、夏 6–8 月、秋 9–11 月、冬 12–2 月）；`month` 則每月建立一份（例如 `日本の公式CM集 2026年11月`）。
+* 成本護欄：`--max-pages`（每段搜尋的頁數上限，預設 `10`）、`--window-days`（每段天數，預設 `4`）、`--max-ai-calls`（預設 `3000`）、`--skip-ai`。超過 `--max-ai-calls` 的影片會暫列 `review`，重跑同月份即可接續判定。
+
+執行摘要的 `Truncated windows` 應為 `0`；若大於 `0`，表示有搜尋時段達到頁數上限而漏抓影片，可縮短 `--window-days` 後重跑。整個月約需 40–50 次 `search.list` 呼叫，而每日搜尋配額約 100 次（於美國太平洋時間午夜重置），因此一天最多約可完整執行兩次（試跑也會計入）。影片較多的月份，LLM 判定可能超過一小時。
 
 ### 4. 將既有 CSV 轉為 Markdown 驗證文件
 
@@ -121,6 +140,7 @@ make python
 
 | 路徑 | 說明 | Git 追蹤 |
 | :--- | :--- | :--- |
+| `config.toml` | 月度管線的偏好設定 | 是 |
 | `data/channel_allowlist.json` | 已知官方頻道白名單（支援字串 ID 或 `{ "channel_id", "name", "note" }`） | 是 |
 | `data/channel_denylist.json` | 已知側錄／搬運頻道黑名單 | 是 |
 | `data/state.db` | SQLite 增量狀態與快取（避免重複呼叫 LLM） | 否 |
