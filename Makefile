@@ -1,7 +1,13 @@
-.PHONY: help
+PYTHON ?= ./virtualenv/bin/python
+PIP ?= ./virtualenv/bin/pip
+
+.PHONY: help install save_japanese_cm_videos save_this_month_japanese_cm_videos save_last_month_japanese_cm_videos save_year_month_japanese_cm_videos import_csv_to_youtube_playlist python
 
 help:
 	@echo "Japanese CM Tube"
+
+install:
+	$(PIP) install -r requirements.txt
 
 .check_env_yt_api:
 ifneq ($(shell test -f ./.env_yt_api && echo -n yes), yes)
@@ -15,19 +21,19 @@ require-%:
 	fi
 
 save_japanese_cm_videos: .check_env_yt_api
-	export $$(cat .env_yt_api | xargs) && ruby ./scripts/save_japanese_cm_videos.rb
+	export $$(cat .env_yt_api | xargs) && $(PYTHON) ./scripts/save_japanese_cm_videos.py
 
 save_this_month_japanese_cm_videos: .check_env_yt_api
-	export $$(cat .env_yt_api | xargs) && ruby ./scripts/save_japanese_cm_videos.rb this_month
+	export $$(cat .env_yt_api | xargs) && $(PYTHON) ./scripts/save_japanese_cm_videos.py this_month
 
 save_last_month_japanese_cm_videos: .check_env_yt_api
-	export $$(cat .env_yt_api | xargs) && ruby ./scripts/save_japanese_cm_videos.rb last_month
+	export $$(cat .env_yt_api | xargs) && $(PYTHON) ./scripts/save_japanese_cm_videos.py last_month
 
 save_year_month_japanese_cm_videos: .check_env_yt_api require-YEAR require-MONTH
-	export $$(cat .env_yt_api | xargs) && ruby ./scripts/save_japanese_cm_videos.rb $(YEAR)-$(MONTH)
+	export $$(cat .env_yt_api | xargs) && $(PYTHON) ./scripts/save_japanese_cm_videos.py $(YEAR)-$(MONTH)
 
 import_csv_to_youtube_playlist: .check_env_yt_api
-	export $$(cat .env_yt_api | xargs) && ruby ./scripts/import_csv_to_youtube_playlist.rb
+	export $$(cat .env_yt_api | xargs) && $(PYTHON) ./scripts/import_csv_to_youtube_playlist.py
 
-irb: .check_env_yt_api
-	export $$(cat .env_yt_api | xargs) && irb
+python: .check_env_yt_api
+	export $$(cat .env_yt_api | xargs) && $(PYTHON)
