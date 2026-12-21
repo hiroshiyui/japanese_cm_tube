@@ -1,7 +1,12 @@
 PYTHON ?= ./virtualenv/bin/python
 PIP ?= ./virtualenv/bin/pip
 
-.PHONY: help install save_japanese_cm_videos save_this_month_japanese_cm_videos save_last_month_japanese_cm_videos save_year_month_japanese_cm_videos import_csv_to_youtube_playlist auth_youtube run_monthly_pipeline run_monthly_pipeline_dry_run run_year_month_pipeline csv_to_markdown python
+SHIORAMEN_DIR ?= $(HOME)/MyProjects/ShioRamen
+LLM_SERVER ?= $(SHIORAMEN_DIR)/bin/llama-server
+LLM_MODEL ?= $(SHIORAMEN_DIR)/models/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf
+LLM_PORT ?= 8080
+
+.PHONY: help install start_llm_server save_japanese_cm_videos save_this_month_japanese_cm_videos save_last_month_japanese_cm_videos save_year_month_japanese_cm_videos import_csv_to_youtube_playlist auth_youtube run_monthly_pipeline run_monthly_pipeline_dry_run run_year_month_pipeline csv_to_markdown python
 
 help:
 	@echo "Japanese CM Tube"
@@ -19,6 +24,9 @@ require-%:
 		echo "Environment variable $* not set"; \
 		exit 1; \
 	fi
+
+start_llm_server:
+	LD_LIBRARY_PATH="$(dir $(LLM_SERVER))" "$(LLM_SERVER)" -m "$(LLM_MODEL)" --host 127.0.0.1 --port $(LLM_PORT) -c 8192 -np 1 -ngl 99 --jinja
 
 save_japanese_cm_videos: .check_env_yt_api
 	export $$(cat .env_yt_api | xargs) && $(PYTHON) ./scripts/save_japanese_cm_videos.py

@@ -5,7 +5,7 @@ Pipeline stages (aligned with docs/notes.md):
   1. Coarse fetch via YouTube Data API v3 search.list (+ allowlisted channels' uploads).
   2. Batch enrichment (videos.list & channels.list), exact-month filtering,
      incremental SQLite deduplication, allowlist/denylist & heuristic pre-filtering.
-  3. Fine filtering via Gemini API structured JSON text classification.
+  3. Fine filtering via local LLM structured JSON text classification.
   4. Export monthly Markdown/CSV reports and idempotently import approved
      videos into a private playlist.
 """
@@ -23,8 +23,8 @@ from googleapiclient.discovery import build
 
 try:
     from .helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
-    from .helper_gemini_filter import (
-        GeminiCMClassifier,
+    from .helper_llm_filter import (
+        LocalCMClassifier,
         decide_classification,
     )
     from .helper_logger import get_logger
@@ -39,8 +39,8 @@ try:
     )
 except ImportError:
     from helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
-    from helper_gemini_filter import (
-        GeminiCMClassifier,
+    from helper_llm_filter import (
+        LocalCMClassifier,
         decide_classification,
     )
     from helper_logger import get_logger
@@ -356,7 +356,7 @@ def classify_candidates(
     state: PipelineState,
     allowlist_ids: set[str],
     denylist_ids: set[str],
-    classifier: GeminiCMClassifier | None,
+    classifier: LocalCMClassifier | None,
     *,
     approve_threshold: float = 0.7,
     max_ai_calls: int = 300,
@@ -364,7 +364,7 @@ def classify_candidates(
     allowlist_path: str = DEFAULT_ALLOWLIST_PATH,
     logger=None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Run incremental dedup, allow/denylist, heuristic filter, and Gemini text classification."""
+    """Run incremental dedup, allow/denylist, heuristic filter, and local LLM text classification."""
     stats = {
         "cached": 0,
         "allowlisted": 0,
@@ -469,7 +469,7 @@ def classify_candidates(
                 {
                     "decision": decision,
                     "confidence": round(conf, 4),
-                    "source": "gemini_text",
+                    "source": "llm_text",
                     "is_jp_brand_official": int(text_result.is_jp_brand_official),
                     "is_reupload_or_compilation": int(text_result.is_reupload_or_compilation),
                     "reason": reason,
@@ -488,7 +488,7 @@ def classify_candidates(
                     allowlist_path,
                     ch_id,
                     name=video.get("channel_title", ""),
-                    note=f"Auto-added via high-confidence Gemini match ({conf:.2f})",
+                    note=f"Auto-added via high-confidence local LLM match ({conf:.2f})",
                 )
                 if added:
                     allowlist_ids.add(ch_id)
@@ -666,12 +666,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--max-ai-calls",
         type=int,
         default=300,
-        help="Cost guardrail: max Gemini text classification calls per run (default: 300).",
+        help="Cost guardrail: max local LLM text classification calls per run (default: 300).",
     )
     parser.add_argument(
         "--skip-ai",
         action="store_true",
-        help="Skip Gemini API calls (allowlist/denylist/heuristic only; others marked review).",
+        help="Skip local LLM calls (allowlist/denylist/heuristic only; others marked review).",
     )
     parser.add_argument(
         "--auto-allowlist",
@@ -799,7 +799,7 @@ def main(argv: list[str] | None = None) -> int:
             args.max_duration,
         )
 
-        # Stage 3: Pre-filter + Gemini classification
+        # Stage 3: Pre-filter + local LLM classification
         with PipelineState(args.state_db) as state:
             classifier = None
             if not args.skip_ai:
@@ -811,7 +811,7 @@ def main(argv: list[str] | None = None) -> int:
                     for v in enriched
                 )
                 if needs_ai:
-                    classifier = GeminiCMClassifier(logger=logger)
+                    classifier = LocalCMClassifier(logger=logger)
 
             results, stats = classify_candidates(
                 enriched,
