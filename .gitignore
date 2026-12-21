@@ -5,3 +5,6 @@
 !/archives/*.csv
 __pycache__/
 *.py[cod]
+.yt_token.json
+data/state.db
+outputs/
