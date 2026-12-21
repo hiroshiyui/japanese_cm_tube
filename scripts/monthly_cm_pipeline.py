@@ -14,6 +14,7 @@ import argparse
 import calendar
 import csv
 from datetime import datetime, timedelta, timezone
+import logging
 import os
 import re
 import time
@@ -168,42 +169,80 @@ def has_reupload_keyword(title: str) -> str | None:
     return None
 
 
+def split_window(
+    window_start: datetime, window_end: datetime, days: int
+) -> list[tuple[datetime, datetime]]:
+    """Split a time range into consecutive (start, end) windows of at most `days` days."""
+    if days < 1:
+        raise ValueError(f"--window-days must be at least 1, got {days}.")
+    windows: list[tuple[datetime, datetime]] = []
+    start = window_start
+    while start < window_end:
+        end = min(start + timedelta(days=days), window_end)
+        windows.append((start, end))
+        start = end
+    return windows
+
+
 def fetch_search_candidates(
     youtube,
     query: str,
     window_start: datetime,
     window_end: datetime,
     max_pages: int = 10,
-) -> dict[str, str]:
-    """Fetch candidate video IDs from search.list; returns {video_id: 'search'}."""
+    window_days: int = 4,
+    logger=None,
+) -> tuple[dict[str, str], int]:
+    """Fetch candidate video IDs from search.list, one short time window at a time.
+
+    Results are newest first, so a single search over a busy month runs out of
+    pages before reaching its first days. Returns ({video_id: 'search'}, number
+    of windows that still had results left after max_pages).
+    """
     candidates: dict[str, str] = {}
-    page_token: str | None = None
-    for _ in range(max_pages):
-        response = (
-            youtube.search()
-            .list(
-                part="snippet",
-                type="video",
-                q=query,
-                relevanceLanguage="ja",
-                regionCode="JP",
-                videoDuration="short",
-                order="date",
-                publishedAfter=_to_rfc3339(window_start),
-                publishedBefore=_to_rfc3339(window_end),
-                maxResults=50,
-                pageToken=page_token,
+    truncated = 0
+    for start, end in split_window(window_start, window_end, window_days):
+        page_token: str | None = None
+        pages = 0
+        while pages < max_pages:
+            response = (
+                youtube.search()
+                .list(
+                    part="snippet",
+                    type="video",
+                    q=query,
+                    relevanceLanguage="ja",
+                    regionCode="JP",
+                    videoDuration="short",
+                    order="date",
+                    publishedAfter=_to_rfc3339(start),
+                    publishedBefore=_to_rfc3339(end),
+                    maxResults=50,
+                    pageToken=page_token,
+                )
+                .execute()
             )
-            .execute()
-        )
-        for item in response.get("items", []):
-            vid = item.get("id", {}).get("videoId")
-            if vid:
-                candidates.setdefault(vid, "search")
-        page_token = response.get("nextPageToken")
-        if not page_token:
-            break
-    return candidates
+            pages += 1
+            for item in response.get("items", []):
+                vid = item.get("id", {}).get("videoId")
+                if vid:
+                    candidates.setdefault(vid, "search")
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
+        if page_token:
+            truncated += 1
+        if logger:
+            logger.log(
+                logging.WARNING if page_token else logging.INFO,
+                "Search window %s .. %s: %d page(s)%s, %d candidates so far.",
+                _to_rfc3339(start),
+                _to_rfc3339(end),
+                pages,
+                " (page limit reached, older videos missed)" if page_token else "",
+                len(candidates),
+            )
+    return candidates, truncated
 
 
 def fetch_allowlist_upload_candidates(
@@ -359,7 +398,7 @@ def classify_candidates(
     classifier: LocalCMClassifier | None,
     *,
     approve_threshold: float = 0.7,
-    max_ai_calls: int = 300,
+    max_ai_calls: int = 3000,
     auto_allowlist: bool = False,
     allowlist_path: str = DEFAULT_ALLOWLIST_PATH,
     logger=None,
@@ -642,7 +681,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--max-pages",
         type=int,
         default=10,
-        help="Maximum search.list pages to fetch (default: 10).",
+        help="Maximum search.list pages to fetch per search window (default: 10).",
+    )
+    parser.add_argument(
+        "--window-days",
+        type=int,
+        default=4,
+        help="Length in days of each search window the month is split into (default: 4).",
     )
     parser.add_argument(
         "--min-duration",
@@ -665,8 +710,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-ai-calls",
         type=int,
-        default=300,
-        help="Cost guardrail: max local LLM text classification calls per run (default: 300).",
+        default=3000,
+        help="Runtime guardrail: max local LLM text classification calls per run (default: 3000).",
     )
     parser.add_argument(
         "--skip-ai",
@@ -761,12 +806,14 @@ def main(argv: list[str] | None = None) -> int:
         youtube_read = build("youtube", "v3", developerKey=api_key)
 
         # Stage 1: Coarse candidate fetch
-        candidates = fetch_search_candidates(
+        candidates, truncated_windows = fetch_search_candidates(
             youtube_read,
             args.query,
             window_start,
             window_end,
             max_pages=args.max_pages,
+            window_days=args.window_days,
+            logger=logger,
         )
         allowlist_uploads = fetch_allowlist_upload_candidates(
             youtube_read,
@@ -860,6 +907,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 md_meta = {
                     "Candidates fetched": len(candidates),
+                    "Truncated search windows": truncated_windows,
                     "Allowlist uploads": len(allowlist_uploads),
                     "In-range videos": len(enriched),
                     "Cached": stats["cached"],
@@ -891,7 +939,7 @@ def main(argv: list[str] | None = None) -> int:
             if label
         )
         summary = (
-            f"Month: {year_month} | Candidates: {len(candidates)} | In-range: {len(enriched)} | "
+            f"Month: {year_month} | Candidates: {len(candidates)} | Truncated windows: {truncated_windows} | In-range: {len(enriched)} | "
             f"Approved: {stats['approved']} | Review: {stats['review']} | Rejected: {stats['rejected']} | "
             f"AI text calls: {stats['ai_text_calls']} | "
             f"Cached: {stats['cached']} | Allowlisted: {stats['allowlisted']} | "
