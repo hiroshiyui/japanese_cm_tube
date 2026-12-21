@@ -92,6 +92,12 @@ make csv_to_markdown CSV=archives/2018-06-original.csv OUT=outputs/2018-06.md EM
 
 未指定 `OUT` 時，會輸出至與 CSV 相同路徑的 `.md` 檔。
 
+直接開啟檔案或使用編輯器的 Markdown 預覽時，YouTube 會因缺少 HTTP referrer 而拒絕播放內嵌影片（錯誤 153）。請改由本機網頁伺服器預覽（需安裝 `pandoc`；連接埠可用 `PREVIEW_PORT` 覆寫）：
+
+```bash
+make preview_markdown MD=outputs/japanese_cm_2026-11.md
+```
+
 ### 5. 獨立腳本
 
 ```bash
