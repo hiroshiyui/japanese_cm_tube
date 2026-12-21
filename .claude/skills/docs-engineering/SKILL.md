@@ -18,12 +18,12 @@ accurate and concise.
 - `README.md` — project purpose, setup, configuration, and day-to-day usage.
 - `docs/notes.md` — design思路, research notes, filtering strategy, and citations.
 - Any additional `*.md` files discovered under `docs/` or repository root
-  (excluding `.agents/`, `virtualenv/`, and `.git/`).
+  (excluding `.claude/`, `virtualenv/`, and `.git/`).
 
 ## Steps
 
 1. **Discover docs and ground truth**
-   - List documentation files (`find . -maxdepth 3 -name "*.md" -not -path '*/.git/*' -not -path '*/virtualenv/*' -not -path '*/.agents/*'`).
+   - List documentation files (`find . -maxdepth 3 -name "*.md" -not -path '*/.git/*' -not -path '*/virtualenv/*' -not -path '*/.claude/*'`).
    - Read every known document alongside the current source of truth:
      `Makefile`, `requirements.txt`, `.env_yt_api.example`, `data/*.json`,
      `scripts/*.py`, and recent commits (`git log -n 10 --oneline`).

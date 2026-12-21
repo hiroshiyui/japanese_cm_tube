@@ -35,7 +35,9 @@ to the current remote branch.
    - Order commits so dependencies or foundational changes come first and each
      commit leaves the repository in a clean, sensible state.
    - Keep each commit focused on one topic; if a single file contains changes
-     for multiple topics, split hunks carefully (e.g. `git add -p`).
+     for multiple topics, split hunks carefully. Interactive `git add -p` is not
+     available in Claude Code; write the topic's hunks to a patch file and stage
+     them with `git apply --cached <patch>`.
 
 4. **Commit each topic**
    - Stage only the files/hunks belonging to the current topic (`git add` /
