@@ -58,6 +58,7 @@ except ImportError:
 JST = timezone(timedelta(hours=9))
 DEFAULT_QUERY = "CM|TVCM|WebCM -総集編 -まとめ -CM集"
 DEFAULT_OUTPUT_DIR = "outputs"
+DEFAULT_PLAYLIST_PREFIX = "日本の公式CM集"
 YEAR_MONTH_PATTERN = re.compile(r"^(?P<year>\d{4})-(?P<month>\d{1,2})$")
 ISO_DURATION_PATTERN = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
@@ -158,6 +159,26 @@ def resolve_target_month(
     )
     label = f"{year:04d}-{month:02d}"
     return label, start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
+
+
+def format_month_ja(year_month: str) -> str:
+    """Convert a YYYY-MM label to Japanese style, e.g. 2026-11 to 2026年11月."""
+    year, month = year_month.split("-")
+    return f"{year}年{int(month)}月"
+
+
+def format_season_ja(year_month: str) -> tuple[str, str]:
+    """Return (season label, month range) for a YYYY-MM label, in Japanese.
+
+    Spring is Mar-May, summer Jun-Aug, autumn Sep-Nov. Winter runs from December
+    to February, so it carries both years, e.g. 2026〜2027年冬.
+    """
+    year, month = (int(part) for part in year_month.split("-"))
+    if month in (12, 1, 2):
+        first = year if month == 12 else year - 1
+        return f"{first}〜{first + 1}年冬", f"{first}年12月〜{first + 1}年2月"
+    name, start = {1: ("春", 3), 2: ("夏", 6), 3: ("秋", 9)}[month // 3]
+    return f"{year}年{name}", f"{year}年{start}月〜{start + 2}月"
 
 
 def has_reupload_keyword(title: str) -> str | None:
@@ -724,8 +745,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Automatically append very high-confidence (>=0.92) official channels to allowlist.",
     )
     parser.add_argument(
+        "--playlist-period",
+        choices=("season", "month"),
+        default="season",
+        help="Collect videos in one playlist per 'season' (default) or per 'month'.",
+    )
+    parser.add_argument(
+        "--playlist-prefix",
+        default=DEFAULT_PLAYLIST_PREFIX,
+        help=f"Playlist title prefix, followed by the season or month (default: {DEFAULT_PLAYLIST_PREFIX}).",
+    )
+    parser.add_argument(
         "--playlist-title",
-        help="Override private playlist title (default: 'Japanese CM YYYY-MM').",
+        help="Override private playlist title (default: '日本の公式CM集 2026年秋' style, see --playlist-period).",
     )
     parser.add_argument(
         "--output-dir",
@@ -790,7 +822,11 @@ def main(argv: list[str] | None = None) -> int:
         year_month, target_start, target_end = resolve_target_month(args.month)
         window_start = target_start - timedelta(days=args.buffer_days)
         window_end = target_end + timedelta(days=args.buffer_days)
-        playlist_title = args.playlist_title or f"Japanese CM {year_month}"
+        if args.playlist_period == "season":
+            period_label, period_range = format_season_ja(year_month)
+        else:
+            period_label = period_range = format_month_ja(year_month)
+        playlist_title = args.playlist_title or f"{args.playlist_prefix} {period_label}"
 
         logger.info(
             "Starting monthly CM pipeline for %s (target UTC %s .. %s, search buffer %s .. %s)",
@@ -888,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 youtube_write = build("youtube", "v3", credentials=credentials)
                 description = (
-                    f"Auto-collected official Japanese CM videos for {year_month}."
+                    f"{period_range}に公開された、日本企業・ブランドの公式CMを集めた再生リストです。"
                 )
                 playlist_id, added, skipped = sync_private_playlist(
                     youtube_write,
