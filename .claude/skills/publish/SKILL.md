@@ -35,11 +35,11 @@ anything else, ask what was meant instead of guessing.
      ```
 
      If it fails, stop and ask the user to run `! make auth_youtube`.
-   - A full month takes about 40-50 of roughly 100 daily searches. The quota
+   - A full month takes about 40-60 of the 100 daily searches. The quota
      resets at midnight US Pacific time; get that moment in local time with
      `date -d 'TZ="America/Los_Angeles" today 00:00'`. Add up the `page(s)`
      numbers of later `Search window` lines in `japanese_cm_tube.log`. If fewer
-     than 50 searches seem to be left, say so and ask whether to continue.
+     than 60 searches seem to be left, say so and ask whether to continue.
 
 2. **Make sure the local LLM is running** (skip this if `skip_ai = true`)
    - Check `curl -sf http://127.0.0.1:8080/health`, or the `LLM_BASE_URL` host if
@@ -72,12 +72,21 @@ anything else, ask what was meant instead of guessing.
    - **Quota exceeded**: stop and do not retry the same day. Verdicts are cached
      and playlist updates skip existing videos, so running `/publish` again for
      the same month after the reset continues where it stopped.
+   - Hitting the quota while adding videos is expected for a busy month: only
+     about 190 videos fit in a day. Get the progress with the query below, then
+     tell the user how many are left, about how many more days that takes, and
+     the exact command to run after the next reset, such as `/publish 2026-11`.
+
+     ```bash
+     sqlite3 "file:data/state.db?mode=ro" "select count(*) approved, count(playlist_id) added from videos where decision='approved' and substr(datetime(replace(published_at,' UTC',''),'+9 hours'),1,7)='YYYY-MM'"
+     ```
    - **Other errors**: report the exact message with keys removed. Do not delete
      `data/state.db`, change `config.toml`, or modify code to get past an error.
 
 5. **Clean up**: stop the LLM server only if you started it in step 2.
 
 6. **Report results**
+   - Whether the month is complete or needs more runs on later days.
    - Month, playlist title and link, videos added and already present, and the
      approved, review, and rejected counts, all from the pipeline's summary line.
    - Warn if `Truncated windows` is above `0`: some videos were missed, and a
