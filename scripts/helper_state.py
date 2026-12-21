@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""State persistence and channel allowlist/denylist helpers for the CM pipeline."""
+
+from datetime import datetime, timezone
+import json
+import os
+import sqlite3
+from typing import Any
+
+DEFAULT_STATE_DB = "data/state.db"
+DEFAULT_ALLOWLIST_PATH = "data/channel_allowlist.json"
+DEFAULT_DENYLIST_PATH = "data/channel_denylist.json"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def load_channel_list(path: str) -> set[str]:
+    """Load channel IDs from a JSON list of strings or {channel_id: ...} objects."""
+    if not os.path.exists(path):
+        return set()
+    with open(path, mode="r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, list):
+        raise ValueError(f"Channel list in '{path}' must be a JSON array.")
+
+    channel_ids: set[str] = set()
+    for entry in data:
+        if isinstance(entry, str) and entry.strip():
+            channel_ids.add(entry.strip())
+        elif isinstance(entry, dict):
+            ch_id = str(entry.get("channel_id", "")).strip()
+            if ch_id:
+                channel_ids.add(ch_id)
+    return channel_ids
+
+
+def append_channel_list_entry(
+    path: str,
+    channel_id: str,
+    name: str = "",
+    note: str = "",
+) -> bool:
+    """Append a channel entry to a JSON channel list if not already present."""
+    existing: list[Any] = []
+    if os.path.exists(path):
+        with open(path, mode="r", encoding="utf-8") as handle:
+            existing = json.load(handle)
+        if not isinstance(existing, list):
+            raise ValueError(f"Channel list in '{path}' must be a JSON array.")
+
+    existing_ids = load_channel_list(path)
+    if channel_id in existing_ids:
+        return False
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    existing.append(
+        {
+            "channel_id": channel_id,
+            "name": name,
+            "note": note,
+            "added_at": _utc_now_iso(),
+        }
+    )
+    with open(path, mode="w", encoding="utf-8") as handle:
+        json.dump(existing, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    return True
+
+
+class PipelineState:
+    """SQLite state store for incremental deduplication and playlist tracking."""
+
+    def __init__(self, db_path: str = DEFAULT_STATE_DB) -> None:
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+        self.db_path = db_path
+        self.conn = sqlite3.connect(db_path)
+        self.conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS videos (
+                video_id TEXT PRIMARY KEY,
+                channel_id TEXT,
+                title TEXT,
+                published_at TEXT,
+                duration_seconds INTEGER,
+                decision TEXT,
+                confidence REAL,
+                source TEXT,
+                is_jp_brand_official INTEGER,
+                is_reupload_or_compilation INTEGER,
+                thumbnail_risk_penalty REAL,
+                reason TEXT,
+                playlist_id TEXT,
+                added_to_playlist_at TEXT,
+                evaluated_at TEXT
+            )
+            """
+        )
+        self.conn.commit()
+
+    def get_video(self, video_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM videos WHERE video_id = ?",
+            (video_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_video(self, record: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO videos (
+                video_id,
+                channel_id,
+                title,
+                published_at,
+                duration_seconds,
+                decision,
+                confidence,
+                source,
+                is_jp_brand_official,
+                is_reupload_or_compilation,
+                thumbnail_risk_penalty,
+                reason,
+                evaluated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                channel_id = excluded.channel_id,
+                title = excluded.title,
+                published_at = excluded.published_at,
+                duration_seconds = excluded.duration_seconds,
+                decision = excluded.decision,
+                confidence = excluded.confidence,
+                source = excluded.source,
+                is_jp_brand_official = excluded.is_jp_brand_official,
+                is_reupload_or_compilation = excluded.is_reupload_or_compilation,
+                thumbnail_risk_penalty = excluded.thumbnail_risk_penalty,
+                reason = excluded.reason,
+                evaluated_at = excluded.evaluated_at
+            """,
+            (
+                record["video_id"],
+                record.get("channel_id", ""),
+                record.get("title", ""),
+                record.get("published_at", ""),
+                record.get("duration_seconds"),
+                record.get("decision", ""),
+                record.get("confidence"),
+                record.get("source", ""),
+                (
+                    int(bool(record["is_jp_brand_official"]))
+                    if record.get("is_jp_brand_official") is not None
+                    else None
+                ),
+                (
+                    int(bool(record["is_reupload_or_compilation"]))
+                    if record.get("is_reupload_or_compilation") is not None
+                    else None
+                ),
+                record.get("thumbnail_risk_penalty"),
+                record.get("reason", ""),
+                record.get("evaluated_at") or _utc_now_iso(),
+            ),
+        )
+        self.conn.commit()
+
+    def mark_added_to_playlist(self, video_id: str, playlist_id: str) -> None:
+        self.conn.execute(
+            """
+            UPDATE videos
+            SET playlist_id = ?, added_to_playlist_at = ?
+            WHERE video_id = ?
+            """,
+            (playlist_id, _utc_now_iso(), video_id),
+        )
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> "PipelineState":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
