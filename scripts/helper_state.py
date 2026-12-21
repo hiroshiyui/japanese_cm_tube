@@ -93,7 +93,6 @@ class PipelineState:
                 source TEXT,
                 is_jp_brand_official INTEGER,
                 is_reupload_or_compilation INTEGER,
-                thumbnail_risk_penalty REAL,
                 reason TEXT,
                 playlist_id TEXT,
                 added_to_playlist_at TEXT,
@@ -124,10 +123,9 @@ class PipelineState:
                 source,
                 is_jp_brand_official,
                 is_reupload_or_compilation,
-                thumbnail_risk_penalty,
                 reason,
                 evaluated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(video_id) DO UPDATE SET
                 channel_id = excluded.channel_id,
                 title = excluded.title,
@@ -138,7 +136,6 @@ class PipelineState:
                 source = excluded.source,
                 is_jp_brand_official = excluded.is_jp_brand_official,
                 is_reupload_or_compilation = excluded.is_reupload_or_compilation,
-                thumbnail_risk_penalty = excluded.thumbnail_risk_penalty,
                 reason = excluded.reason,
                 evaluated_at = excluded.evaluated_at
             """,
@@ -161,7 +158,6 @@ class PipelineState:
                     if record.get("is_reupload_or_compilation") is not None
                     else None
                 ),
-                record.get("thumbnail_risk_penalty"),
                 record.get("reason", ""),
                 record.get("evaluated_at") or _utc_now_iso(),
             ),

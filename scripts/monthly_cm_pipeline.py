@@ -5,10 +5,9 @@ Pipeline stages (aligned with docs/notes.md):
   1. Coarse fetch via YouTube Data API v3 search.list (+ allowlisted channels' uploads).
   2. Batch enrichment (videos.list & channels.list), exact-month filtering,
      incremental SQLite deduplication, allowlist/denylist & heuristic pre-filtering.
-  3. Fine filtering via Gemini API structured JSON classification, with optional
-     thumbnail multimodal risk penalty ONLY for ambiguous non-allowlisted cases.
-  4. Export monthly CSV (backward-compatible schema + decision metadata) and
-     idempotently import approved videos into a private playlist.
+  3. Fine filtering via Gemini API structured JSON text classification.
+  4. Export monthly Markdown/CSV reports and idempotently import approved
+     videos into a private playlist.
 """
 
 import argparse
@@ -27,7 +26,6 @@ try:
     from .helper_gemini_filter import (
         GeminiCMClassifier,
         decide_classification,
-        needs_thumbnail_check,
     )
     from .helper_logger import get_logger
     from .helper_markdown import EMBED_STYLES, write_videos_markdown
@@ -44,7 +42,6 @@ except ImportError:
     from helper_gemini_filter import (
         GeminiCMClassifier,
         decide_classification,
-        needs_thumbnail_check,
     )
     from helper_logger import get_logger
     from helper_markdown import EMBED_STYLES, write_videos_markdown
@@ -97,7 +94,6 @@ CSV_HEADERS = [
     "source",
     "is_jp_brand_official",
     "is_reupload_or_compilation",
-    "thumbnail_risk_penalty",
     "reason",
 ]
 
@@ -311,13 +307,6 @@ def enrich_candidates(
         if ch_id:
             channel_ids.add(ch_id)
 
-        thumbnails = snippet.get("thumbnails", {})
-        thumb_url = (
-            thumbnails.get("maxres", {}).get("url")
-            or thumbnails.get("high", {}).get("url")
-            or thumbnails.get("medium", {}).get("url")
-            or thumbnails.get("default", {}).get("url")
-        )
         stats = v.get("statistics", {})
         vid = v["id"]
         in_range_videos.append(
@@ -333,7 +322,6 @@ def enrich_candidates(
                 "channel_title": snippet.get("channelTitle", ""),
                 "channel_url": f"https://www.youtube.com/channel/{ch_id}" if ch_id else "",
                 "duration_seconds": duration_seconds,
-                "thumbnail_url": thumb_url,
                 "candidate_source": candidate_sources.get(vid, "search"),
             }
         )
@@ -372,20 +360,17 @@ def classify_candidates(
     *,
     approve_threshold: float = 0.7,
     max_ai_calls: int = 300,
-    max_thumbnail_checks: int = 30,
-    disable_thumbnail_check: bool = False,
     auto_allowlist: bool = False,
     allowlist_path: str = DEFAULT_ALLOWLIST_PATH,
     logger=None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Run incremental dedup, allow/denylist, heuristic filter, and Gemini classification."""
+    """Run incremental dedup, allow/denylist, heuristic filter, and Gemini text classification."""
     stats = {
         "cached": 0,
         "allowlisted": 0,
         "denylisted": 0,
         "heuristic_rejected": 0,
         "ai_text_calls": 0,
-        "thumbnail_checks": 0,
         "ai_cap_deferred": 0,
         "approved": 0,
         "review": 0,
@@ -408,7 +393,6 @@ def classify_candidates(
                     "source": cached["source"] or "cache",
                     "is_jp_brand_official": cached["is_jp_brand_official"],
                     "is_reupload_or_compilation": cached["is_reupload_or_compilation"],
-                    "thumbnail_risk_penalty": cached["thumbnail_risk_penalty"],
                     "reason": cached["reason"] or "",
                 }
             )
@@ -421,7 +405,6 @@ def classify_candidates(
                     "source": "denylist",
                     "is_jp_brand_official": 0,
                     "is_reupload_or_compilation": 1,
-                    "thumbnail_risk_penalty": 0.0,
                     "reason": "Channel is in denylist.",
                 }
             )
@@ -435,7 +418,6 @@ def classify_candidates(
                     "source": "allowlist",
                     "is_jp_brand_official": 1,
                     "is_reupload_or_compilation": 0,
-                    "thumbnail_risk_penalty": 0.0,
                     "reason": "Channel is in official allowlist.",
                 }
             )
@@ -449,7 +431,6 @@ def classify_candidates(
                     "source": "heuristic",
                     "is_jp_brand_official": 0,
                     "is_reupload_or_compilation": 1,
-                    "thumbnail_risk_penalty": 0.0,
                     "reason": f"Title matched reupload/compilation keyword: {matched_kw}",
                 }
             )
@@ -462,7 +443,6 @@ def classify_candidates(
                     "source": "no_ai",
                     "is_jp_brand_official": "",
                     "is_reupload_or_compilation": "",
-                    "thumbnail_risk_penalty": "",
                     "reason": "AI classification skipped.",
                 }
             )
@@ -475,36 +455,23 @@ def classify_candidates(
                     "source": "ai_cap",
                     "is_jp_brand_official": "",
                     "is_reupload_or_compilation": "",
-                    "thumbnail_risk_penalty": "",
                     "reason": f"Exceeded max_ai_calls ({max_ai_calls}); deferred for review.",
                 }
             )
         else:
             stats["ai_text_calls"] += 1
             text_result = classifier.classify_text(video)
-            thumb_result = None
-            if (
-                not disable_thumbnail_check
-                and stats["thumbnail_checks"] < max_thumbnail_checks
-                and needs_thumbnail_check(text_result)
-            ):
-                stats["thumbnail_checks"] += 1
-                thumb_result = classifier.assess_thumbnail(vid, video.get("thumbnail_url"))
-
-            decision, adj_conf, penalty, reason = decide_classification(
+            decision, conf, reason = decide_classification(
                 text_result,
-                thumb_result,
                 approve_threshold=approve_threshold,
             )
-            source = "gemini_text+thumb" if thumb_result is not None else "gemini_text"
             row.update(
                 {
                     "decision": decision,
-                    "confidence": round(adj_conf, 4),
-                    "source": source,
+                    "confidence": round(conf, 4),
+                    "source": "gemini_text",
                     "is_jp_brand_official": int(text_result.is_jp_brand_official),
                     "is_reupload_or_compilation": int(text_result.is_reupload_or_compilation),
-                    "thumbnail_risk_penalty": round(penalty, 4),
                     "reason": reason,
                 }
             )
@@ -514,14 +481,14 @@ def classify_candidates(
                 auto_allowlist
                 and decision == "approved"
                 and text_result.is_jp_brand_official
-                and adj_conf >= 0.92
+                and conf >= 0.92
                 and ch_id
             ):
                 added = append_channel_list_entry(
                     allowlist_path,
                     ch_id,
                     name=video.get("channel_title", ""),
-                    note=f"Auto-added via high-confidence Gemini match ({adj_conf:.2f})",
+                    note=f"Auto-added via high-confidence Gemini match ({conf:.2f})",
                 )
                 if added:
                     allowlist_ids.add(ch_id)
@@ -702,17 +669,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Cost guardrail: max Gemini text classification calls per run (default: 300).",
     )
     parser.add_argument(
-        "--max-thumbnail-checks",
-        type=int,
-        default=30,
-        help="Cost guardrail: max Gemini multimodal thumbnail checks per run (default: 30).",
-    )
-    parser.add_argument(
-        "--disable-thumbnail-check",
-        action="store_true",
-        help="Disable optional thumbnail checks for ambiguous videos.",
-    )
-    parser.add_argument(
         "--skip-ai",
         action="store_true",
         help="Skip Gemini API calls (allowlist/denylist/heuristic only; others marked review).",
@@ -771,7 +727,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Fetch, filter, and export CSV without creating or modifying any YouTube playlist.",
+        help="Fetch, filter, and export Markdown/CSV without creating or modifying any YouTube playlist.",
     )
     return parser
 
@@ -865,8 +821,6 @@ def main(argv: list[str] | None = None) -> int:
                 classifier,
                 approve_threshold=args.approve_threshold,
                 max_ai_calls=args.max_ai_calls,
-                max_thumbnail_checks=args.max_thumbnail_checks,
-                disable_thumbnail_check=args.disable_thumbnail_check,
                 auto_allowlist=args.auto_allowlist,
                 allowlist_path=args.allowlist,
                 logger=logger,
@@ -913,7 +867,6 @@ def main(argv: list[str] | None = None) -> int:
                     "Denylisted": stats["denylisted"],
                     "Heuristic rejected": stats["heuristic_rejected"],
                     "AI text calls": stats["ai_text_calls"],
-                    "Thumbnail checks": stats["thumbnail_checks"],
                 }
                 if not args.dry_run and playlist_url:
                     md_meta["Added to playlist"] = added
@@ -940,7 +893,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = (
             f"Month: {year_month} | Candidates: {len(candidates)} | In-range: {len(enriched)} | "
             f"Approved: {stats['approved']} | Review: {stats['review']} | Rejected: {stats['rejected']} | "
-            f"AI text calls: {stats['ai_text_calls']} | Thumbnail checks: {stats['thumbnail_checks']} | "
+            f"AI text calls: {stats['ai_text_calls']} | "
             f"Cached: {stats['cached']} | Allowlisted: {stats['allowlisted']} | "
             f"Heuristic rejected: {stats['heuristic_rejected']} | {outputs_desc}"
         )

@@ -140,10 +140,6 @@ def _render_video_card(index: int, row: dict[str, Any], embed_style: str) -> lis
         meta_rows.append(("Confidence", _format_confidence(row.get("confidence"))))
     if row.get("source"):
         meta_rows.append(("Source", f"`{row['source']}`"))
-    if row.get("thumbnail_risk_penalty") not in (None, ""):
-        meta_rows.append(
-            ("Thumbnail Risk Penalty", _format_confidence(row.get("thumbnail_risk_penalty")))
-        )
     if row.get("reason"):
         meta_rows.append(("Reason", row["reason"]))
     if row.get("be_excluded") not in (None, ""):
