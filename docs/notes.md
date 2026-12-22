@@ -62,7 +62,7 @@
         * 計算時忽略網址、數字與符號；日文每字、其他語言每詞各計 1 單位，少於 10 單位則不扣分；沒有假名的漢字視為中文。
         * 判定為非官方的影片不扣分，以免明確的 `rejected` 被改列為 `review`。
     * 判定規則（`decide_classification`）：
-        * `approved`：`is_jp_brand_official` 且非 `is_reupload_or_compilation`，且 `confidence >= 0.7`（`--approve-threshold`）。
+        * `approved`：`is_jp_brand_official` 且非 `is_reupload_or_compilation`，且 `confidence` 達到核准門檻（`--approve-threshold`，內建預設 `0.7`，`config.toml` 設為 `0.95`）。本機模型幾乎總是給出 `1.0`，因此提高門檻只能攔下少數資訊不足的影片，主要仍靠提示詞規則把關。
         * `rejected`：`非官方且疑似側錄/合輯，且 confidence >= 0.7`，或 `非官方且 confidence >= 0.85`。
         * `review`：其餘曖昧案件（`be_excluded=1`，不自動加入播放清單）。
     * 啟用 `--auto-allowlist`（預設關閉）時，僅會將 `approved`、`is_jp_brand_official` 且 `confidence >= 0.92` 的頻道加入白名單。

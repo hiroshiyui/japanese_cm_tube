@@ -11,7 +11,7 @@ buffer_days = 1        # 搜尋區間前後多抓的天數
 # --- 篩選 ---
 min_duration = 5               # 片長下限（秒）
 max_duration = 240             # 片長上限（秒）
-approve_threshold = 0.7        # 核准所需的最低信心分數（0.0–1.0）
+approve_threshold = 0.95       # 核准所需的最低信心分數（0.0–1.0）
 max_non_japanese_share = 0.5   # 影片說明的非日文比例超過此值時，調降信心分數（0.0–1.0）
 max_ai_calls = 3000            # 每次執行的 LLM 判定上限
 skip_ai = false                # true：不使用 LLM
