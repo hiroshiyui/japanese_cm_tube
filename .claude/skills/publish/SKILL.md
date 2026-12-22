@@ -66,7 +66,22 @@ anything else, ask what was meant instead of guessing.
    ( export $(cat .env_yt_api | xargs) && ./virtualenv/bin/python scripts/monthly_cm_pipeline.py --month YYYY-MM --dry-run )
    ```
 
-   Tell the user it has started, then wait for the completion notice.
+   Tell the user it has started.
+
+   If you started the LLM server in step 2, stop it as soon as judging is over,
+   since it holds about 8 GB of VRAM and the rest of the run does not use it.
+   Right after starting the pipeline, run this as a second background task:
+
+   ```bash
+   start=$(date '+%F %T'); sleep 5
+   while pgrep -f '[m]onthly_cm_pipeline.py' >/dev/null; do
+     awk -v s="$start" -F'[][]' '/Saved monthly CSV/ && $2 >= s {f=1} END {exit !f}' japanese_cm_tube.log && { echo "judging finished"; exit 0; }
+     sleep 5
+   done; echo "pipeline ended"
+   ```
+
+   When it completes, with either message, stop the server's background task.
+   Then wait for the pipeline's own completion notice.
 
 4. **Handle problems**
    - **Quota exceeded**: stop and do not retry the same day. Verdicts are cached
@@ -83,7 +98,9 @@ anything else, ask what was meant instead of guessing.
    - **Other errors**: report the exact message with keys removed. Do not delete
      `data/state.db`, change `config.toml`, or modify code to get past an error.
 
-5. **Clean up**: stop the LLM server only if you started it in step 2.
+5. **Clean up**: if you started the LLM server in step 2 and it is still running,
+   stop it now. Never stop a server that was already running; the user may be
+   using it for something else.
 
 6. **Report results**
    - Whether the month is complete or needs more runs on later days.
