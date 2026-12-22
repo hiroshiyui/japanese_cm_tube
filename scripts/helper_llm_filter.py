@@ -43,6 +43,11 @@ Use these signals:
   made-up product or company (架空の商品, 架空の企業). Require clear evidence in the
   text. A short title, an empty description, or 自社CM (an ad for the uploader's own
   company) is not evidence of a sample.
+- Related footage signals: the video is not the commercial itself but material about it,
+  such as making-of or behind-the-scenes footage (メイキング, 撮影の裏側, 舞台裏,
+  オフショット, NG集) or an interview with the cast or staff (インタビュー). Then
+  is_jp_brand_official is false, even on the brand's own channel. A commercial that
+  only uses an interview or testimonial style is still a commercial.
 
 Judge what the video itself advertises, not only who uploaded it. If a video maker, ad
 agency, or AI/video tool publishes a sample to show what it can produce,
