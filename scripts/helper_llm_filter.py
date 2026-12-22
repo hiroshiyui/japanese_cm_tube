@@ -37,6 +37,19 @@ Use these signals:
 - Unofficial/reupload signals: compilation terms (総集編, まとめ, CM集, 完全保存版,
   保存版), TV-recording/rip phrasing, HD-remaster claims by fan accounts, personal
   social/affiliate links instead of corporate sites, non-Japanese reuploaders.
+- Sample or fictional signals: the video is not a real advertisement but a sample,
+  demo, portfolio piece, tutorial, practice work, or parody. Typical words: 作例,
+  制作例, CMサンプル, サンプル動画, 素材試作, CM風, 自主制作, 作り方, or an ad for a
+  made-up product or company (架空の商品, 架空の企業). Require clear evidence in the
+  text. A short title, an empty description, or 自社CM (an ad for the uploader's own
+  company) is not evidence of a sample.
+
+Judge what the video itself advertises, not only who uploaded it. If a video maker, ad
+agency, or AI/video tool publishes a sample to show what it can produce,
+is_jp_brand_official is false, even though the uploader is a real Japanese company.
+Do not reject a video only because it was made with AI, or because a disclaimer says
+that its characters or story are fictional (架空): a real company advertising its own
+real product, service, or recruitment is still official.
 
 Respond with a JSON object containing:
 - is_jp_brand_official: true only if a Japanese company/brand's own official channel
