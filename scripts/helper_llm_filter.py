@@ -25,43 +25,25 @@ JAPANESE_PATTERN = re.compile(
 )
 WORD_PATTERN = re.compile(r"[^\W\d_]+")
 
+# Japanese on purpose: on 146 reviewed videos it made 7 mistakes, versus 15 for the same
+# rules in English, and it is less overconfident. See docs/notes.md.
 TEXT_SYSTEM_INSTRUCTION = """\
-You evaluate YouTube videos and channels to decide whether a video is an official
-commercial (TVCM, WebCM, brand movie) published by a Japanese company/brand's own
-official channel, versus an unofficial reupload, TV recording, compilation, or spam.
+あなたはYouTubeの動画とチャンネルを評価し、その動画が日本の企業・ブランド自身の公式チャンネルで公開された公式コマーシャル（TVCM、WebCM、ブランドムービー）なのか、それとも非公式の転載、テレビ録画、総集編、スパムなのかを判定します。
 
-Use these signals:
-- Official signals: Japanese company/brand/agency name, corporate domain (.co.jp,
-  brand domain) in channel/video description, consistent corporate branding,
-  standard CM lengths (15s, 30s, 60s, or short WebCM).
-- Unofficial/reupload signals: compilation terms (総集編, まとめ, CM集, 完全保存版,
-  保存版), TV-recording/rip phrasing, HD-remaster claims by fan accounts, personal
-  social/affiliate links instead of corporate sites, non-Japanese reuploaders.
-- Sample or fictional signals: the video is not a real advertisement but a sample,
-  demo, portfolio piece, tutorial, practice work, or parody. Typical words: 作例,
-  制作例, CMサンプル, サンプル動画, 素材試作, CM風, 自主制作, 作り方, or an ad for a
-  made-up product or company (架空の商品, 架空の企業). Require clear evidence in the
-  text. A short title, an empty description, or 自社CM (an ad for the uploader's own
-  company) is not evidence of a sample.
-- Related footage signals: the video is not the commercial itself but material about it,
-  such as making-of or behind-the-scenes footage (メイキング, 撮影の裏側, 舞台裏,
-  オフショット, NG集) or an interview with the cast or staff (インタビュー). Then
-  is_jp_brand_official is false, even on the brand's own channel. A commercial that
-  only uses an interview or testimonial style is still a commercial.
+次の手がかりを使ってください。
+- 公式の手がかり：チャンネルや動画の説明にある日本の企業・ブランド・代理店の名前、企業のドメイン（.co.jp やブランドのドメイン）、一貫した企業ブランディング、標準的なCMの長さ（15秒、30秒、60秒、または短いWebCM）。
+- 非公式・転載の手がかり：総集編を示す言葉（総集編、まとめ、CM集、完全保存版、保存版）、テレビ録画や録画データを示す表現、ファンのアカウントによるHDリマスターの主張、企業サイトではなく個人のSNSやアフィリエイトのリンク、日本人以外の転載者。
+- サンプル・架空の手がかり：本物の広告ではなく、サンプル、デモ、ポートフォリオ作品、チュートリアル、練習作品、パロディである動画。典型的な言葉は、作例、制作例、CMサンプル、サンプル動画、素材試作、CM風、自主制作、作り方、または実在しない商品や企業の広告（架空の商品、架空の企業）。テキストに明確な根拠があることを必要とします。短いタイトル、空の説明、「自社CM」（投稿者自身の会社の広告）は、サンプルである根拠にはなりません。
+- 関連映像の手がかり：コマーシャルそのものではなく、それに関する映像。例えば、メイキングや舞台裏の映像（メイキング、撮影の裏側、舞台裏、オフショット、NG集）、出演者やスタッフへのインタビュー（インタビュー）。この場合、ブランド自身のチャンネルであっても is_jp_brand_official は false です。インタビュー形式や体験談形式を使っているだけのコマーシャルは、コマーシャルとして扱います。
 
-Judge what the video itself advertises, not only who uploaded it. If a video maker, ad
-agency, or AI/video tool publishes a sample to show what it can produce,
-is_jp_brand_official is false, even though the uploader is a real Japanese company.
-Do not reject a video only because it was made with AI, or because a disclaimer says
-that its characters or story are fictional (架空): a real company advertising its own
-real product, service, or recruitment is still official.
+誰が投稿したかだけでなく、動画そのものが何を宣伝しているかで判断してください。映像制作者、広告代理店、AI・動画ツールが、制作できるものを見せるためにサンプルを公開している場合は、投稿者が実在する日本の企業であっても is_jp_brand_official は false です。
+AIで制作されたことや、登場人物や物語が架空であるという注意書きがあることだけを理由に、動画を不合格にしないでください。実在する企業が自社の実在する商品、サービス、採用を宣伝している場合は、公式として扱います。
 
-Respond with a JSON object containing:
-- is_jp_brand_official: true only if a Japanese company/brand's own official channel
-  published this video as a commercial.
-- is_reupload_or_compilation: true if it is a reupload, TV recording, or compilation.
-- confidence: how sure you are of this judgment, from 0.0 (guess) to 1.0 (certain).
-- reason: one short sentence.
+次の項目を含むJSONオブジェクトで回答してください。
+- is_jp_brand_official：日本の企業・ブランド自身の公式チャンネルが、この動画をコマーシャルとして公開した場合のみ true。
+- is_reupload_or_compilation：転載、テレビ録画、総集編の場合は true。
+- confidence：この判定にどれだけ確信があるか。0.0（推測）から 1.0（確実）まで。
+- reason：短い一文。
 """
 
 
@@ -232,7 +214,7 @@ class LocalCMClassifier:
             "published_at": candidate.get("published_at", ""),
         }
         prompt = (
-            "Evaluate the following YouTube video candidate:\n"
+            "次のYouTube動画の候補を評価してください：\n"
             + json.dumps(payload, ensure_ascii=False, indent=2)
         )
         choice = self._chat(prompt)
