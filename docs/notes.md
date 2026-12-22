@@ -51,6 +51,7 @@
         2. 命中 `data/channel_denylist.json` → `rejected`（`source="denylist"`）。
         3. 命中 `data/channel_allowlist.json` → `approved`（`source="allowlist"`，`confidence=1.0`）。
         4. 標題命中側錄／合輯關鍵字（`REUPLOAD_KEYWORDS`：`総集編`、`まとめ`、`cm集`、`完全保存版`、`保存版`、`切り抜き`、`翻拍`、`テレビ録画`、`懐かしcm`、`懐かしのcm`）→ `rejected`（`source="heuristic"`）。
+        5. 標題中的「cm」全部是長度單位（例如 `6.5cm`、`何cm`）→ `rejected`（`source="heuristic"`）。YouTube 搜尋不分大小寫，搜尋 `CM` 也會找到公分；標題另有 `CM`、`TVCM` 等字樣，或含有「広告」「コマーシャル」時不適用。
 3. **Stage 3 — 本機 LLM 結構化文字分類**
     * 文字分類輸入頻道資訊（名稱、自訂網址、國家、簡介前 1500 字）與影片資訊（標題、說明前 1500 字、片長、發布時間），以 Pydantic schema 輸出 JSON：
         * `is_jp_brand_official`（`bool`）

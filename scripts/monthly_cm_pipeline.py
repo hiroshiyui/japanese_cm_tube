@@ -19,6 +19,7 @@ import os
 import re
 import time
 import tomllib
+import unicodedata
 from typing import Any
 
 from googleapiclient.discovery import build
@@ -71,6 +72,9 @@ ISO_DURATION_PATTERN = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
 )
 
+# A lowercase "cm" after a number (not a year such as 2026cm), 何, or 数.
+CENTIMETRE_PATTERN = re.compile(r"(?:(?<!\d)(?!(?:19|20)\d\dcm)\d[\d.,]*[)\]]?|何|数)\s*cm(?![A-Za-z])")
+COMMERCIAL_WORDS = ("広告", "コマーシャル")
 REUPLOAD_KEYWORDS = (
     "総集編",
     "まとめ",
@@ -194,6 +198,27 @@ def has_reupload_keyword(title: str) -> str | None:
     for keyword in REUPLOAD_KEYWORDS:
         if keyword in lowered:
             return keyword
+    return None
+
+
+def is_centimetre_only_title(title: str) -> bool:
+    """Return True if every "cm" in title is a length (6.5cm, 何cm), not a commercial.
+
+    YouTube search ignores case, so searching for "CM" also returns centimetres.
+    """
+    title = unicodedata.normalize("NFKC", title)  # full-width letters and the ㎝ sign
+    if any(word in title for word in COMMERCIAL_WORDS):
+        return False
+    remaining, lengths = CENTIMETRE_PATTERN.subn(" ", title)
+    return lengths > 0 and "cm" not in remaining.lower()
+
+
+def match_title_rule(title: str) -> tuple[str, int] | None:
+    """Return (reason, is_reupload_or_compilation) if a title rule rejects the video."""
+    if keyword := has_reupload_keyword(title):
+        return f"Title matched reupload/compilation keyword: {keyword}", 1
+    if is_centimetre_only_title(title):
+        return "Title uses cm only as centimetres.", 0
     return None
 
 
@@ -489,7 +514,7 @@ def classify_candidates(
                 }
             )
             state.upsert_video({"video_id": vid, **row})
-        elif matched_kw := has_reupload_keyword(video["title"]):
+        elif title_rule := match_title_rule(video["title"]):
             stats["heuristic_rejected"] += 1
             row.update(
                 {
@@ -497,8 +522,8 @@ def classify_candidates(
                     "confidence": 0.9,
                     "source": "heuristic",
                     "is_jp_brand_official": 0,
-                    "is_reupload_or_compilation": 1,
-                    "reason": f"Title matched reupload/compilation keyword: {matched_kw}",
+                    "is_reupload_or_compilation": title_rule[1],
+                    "reason": title_rule[0],
                 }
             )
             state.upsert_video({"video_id": vid, **row})
@@ -996,7 +1021,7 @@ def main(argv: list[str] | None = None) -> int:
                     not (state.get_video(v["id"]) or {}).get("decision")
                     and v["channel_id"] not in allowlist_ids
                     and v["channel_id"] not in denylist_ids
-                    and not has_reupload_keyword(v["title"])
+                    and not match_title_rule(v["title"])
                     for v in enriched
                 )
                 if needs_ai:
