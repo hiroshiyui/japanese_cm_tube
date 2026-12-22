@@ -958,6 +958,19 @@ def main(argv: list[str] | None = None) -> int:
             len(allowlist_uploads),
         )
 
+        # Search results differ between runs, so a video approved earlier can be missing
+        # today. Add those back; otherwise they might never reach the playlist.
+        searched_count = len(candidates)
+        with PipelineState(args.state_db) as state:
+            for vid in state.get_approved_video_ids(
+                _format_published_at(target_start), _format_published_at(target_end)
+            ):
+                candidates.setdefault(vid, "saved_approval")
+        restored_approvals = len(candidates) - searched_count
+        logger.info(
+            "Restored %d saved approvals that this search did not return.", restored_approvals
+        )
+
         # Stage 2: Batch enrich & exact month/duration filter
         enriched = enrich_candidates(
             youtube_read,
@@ -1038,7 +1051,8 @@ def main(argv: list[str] | None = None) -> int:
                     args.output_dir, f"japanese_cm_{year_month}.md"
                 )
                 md_meta = {
-                    "Candidates fetched": len(candidates),
+                    "Candidates fetched": searched_count,
+                    "Restored saved approvals": restored_approvals,
                     "Truncated search windows": truncated_windows,
                     "Allowlist uploads": len(allowlist_uploads),
                     "In-range videos": len(enriched),
@@ -1071,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
             if label
         )
         summary = (
-            f"Month: {year_month} | Candidates: {len(candidates)} | Truncated windows: {truncated_windows} | In-range: {len(enriched)} | "
+            f"Month: {year_month} | Candidates: {searched_count} | Restored approvals: {restored_approvals} | Truncated windows: {truncated_windows} | In-range: {len(enriched)} | "
             f"Approved: {stats['approved']} | Review: {stats['review']} | Rejected: {stats['rejected']} | "
             f"AI text calls: {stats['ai_text_calls']} | "
             f"Cached: {stats['cached']} | Allowlisted: {stats['allowlisted']} | "

@@ -102,6 +102,18 @@ class PipelineState:
         )
         self.conn.commit()
 
+    def get_approved_video_ids(self, published_from: str, published_before: str) -> list[str]:
+        """Return IDs approved in earlier runs and published in the given range.
+
+        Bounds use the stored format, "YYYY-MM-DD HH:MM:SS UTC", which sorts by time.
+        """
+        rows = self.conn.execute(
+            "SELECT video_id FROM videos WHERE decision = 'approved'"
+            " AND published_at >= ? AND published_at < ? ORDER BY published_at",
+            (published_from, published_before),
+        )
+        return [row[0] for row in rows]
+
     def get_video(self, video_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(
             "SELECT * FROM videos WHERE video_id = ?",
