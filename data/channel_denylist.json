@@ -16,5 +16,17 @@
     "name": "Cloud Native Inc.",
     "note": "IT consulting company; published an AI-generated event CM that the user does not want in the playlist.",
     "added_at": "2026-12-23T08:27:24.093677Z"
+  },
+  {
+    "channel_id": "UCpu3f7hpKx2HQueq2hQ5SpA",
+    "name": "Lunazur Films",
+    "note": "Small film studio promoting its own explainer-video software; the user does not want it in the playlist.",
+    "added_at": "2026-12-23T09:06:34.342144Z"
+  },
+  {
+    "channel_id": "UCGVeH5WkER-2jiH6FdtZyEg",
+    "name": "藍沢陽香 はるかチャンネル",
+    "note": "AI actress channel by Artist Partners Studio; publishes AI-generated short films and CMs to promote the studio's own character.",
+    "added_at": "2026-12-23T09:07:10.686852Z"
   }
 ]
