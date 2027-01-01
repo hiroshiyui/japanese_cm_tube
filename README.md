@@ -59,7 +59,7 @@ make start_llm_server
 
 預設鎖定**上一個日曆月（JST）**，依序執行：
 
-1. 透過 YouTube Data API v3 `search.list`（`relevanceLanguage=ja`、`regionCode=JP`、`videoDuration=short`、`±1` 天緩衝，每 4 天一段分別搜尋）與白名單頻道 `uploads` 清單抓取候選影片。
+1. 透過 YouTube Data API v3 `search.list`（`relevanceLanguage=ja`、`regionCode=JP`、`videoDuration=short`、預設 `±1` 天緩衝、每 4 天一段分別搜尋；`config.toml` 目前設為無緩衝、每 2 天一段）與白名單頻道 `uploads` 清單抓取候選影片。
 2. 批次補齊 `videos.list` / `channels.list`，精確過濾目標月份與片長（預設 `5–240` 秒），並以 SQLite（`data/state.db`）去重，套用白名單、黑名單與標題關鍵字初篩。
 3. 僅對未命中上述規則的新候選呼叫本機 LLM，依頻道與影片文字中繼資料進行結構化 JSON 判別；判定為官方但影片說明多為非日文時會調降信心分數，低信心影片標記為 `review` 供人工複核（不以縮圖進行自動過濾）。
 4. 輸出驗證用 Markdown 文件與 CSV，並將 `approved` 影片冪等加入**私人**的**季節**播放清單（例如 `日本の公式CM集 2026年秋`）；同一季各月份的執行結果會陸續加入同一份清單。
@@ -100,7 +100,7 @@ embed_style = "thumbnail"
 * `--playlist-period {season,month}`：預設 `season`（春 3–5 月、夏 6–8 月、秋 9–11 月、冬 12–2 月）；`month` 則每月建立一份（例如 `日本の公式CM集 2026年11月`）。
 * 成本護欄：`--max-pages`（每段搜尋的頁數上限，預設 `10`）、`--window-days`（每段天數，預設 `4`）、`--max-ai-calls`（預設 `3000`）、`--skip-ai`。超過 `--max-ai-calls` 的影片會暫列 `review`，重跑同月份即可接續判定。
 
-執行摘要的 `Truncated windows` 應為 `0`；若大於 `0`，表示有搜尋時段達到頁數上限而漏抓影片，可縮短 `--window-days` 後重跑。整個月約需 40–60 次 `search.list` 呼叫（2026 年 11 月為 57 次），而每日搜尋配額為 100 次（於美國太平洋時間午夜重置），因此影片較多的月份一天只能完整執行一次（試跑也會計入）。影片較多的月份，LLM 判定可能超過一小時。
+執行摘要的 `Truncated windows` 應為 `0`；若大於 `0`，表示有搜尋時段達到頁數上限而漏抓影片，可縮短 `--window-days` 後重跑。以每 4 天一段搜尋時，整個月約需 40–60 次 `search.list` 呼叫（2026 年 11 月為 57 次），影片較多的月份會更多（2026 年 12 月為 82 次，且仍有 6 段達到上限）；改為每 2 天一段後，估計為 75–85 次，而每日搜尋配額為 100 次（於美國太平洋時間午夜重置），因此影片較多的月份一天只能完整執行一次（試跑也會計入）。影片較多的月份，LLM 判定可能超過一小時。
 
 > **注意：影片較多的月份需要分幾天才能全部加入播放清單。** YouTube API 預設每日配額為 10,000 單位，每加入一支影片需 50 單位，因此一天最多約可加入 190 支。達到上限時，管線會以配額錯誤（`quotaExceeded`）結束，這是正常現象。
 >
@@ -157,3 +157,4 @@ make python
 ## 文件
 
 * 設計思路、API 過濾策略與相關研究：[docs/notes.md](docs/notes.md)
+* 研究報告（搜尋涵蓋率、雜訊來源與分類準確度）：[docs/paper.md](docs/paper.md)
