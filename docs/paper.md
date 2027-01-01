@@ -7,7 +7,7 @@
 
 ## 摘要
 
-日本企業常將電視與網路廣告（CM）上傳至官方 YouTube 頻道，但以關鍵字搜尋時，結果會混入轉載、電視側錄、虛構廣告，以及與廣告無關的影片。本研究描述一套每月執行的篩選管線：以 YouTube Data API v3 分段搜尋，用規則排除明顯不符的影片，再由在消費級顯示卡上執行的 120 億參數語言模型，依文字中繼資料判斷是否為官方廣告。我們以 2026 年 11 月與 12 月的實際執行資料進行分析，主要發現如下：
+日本廣告在地域文化、影像表現手法與幽默感上各具特色，值得觀摩與研究，但在海外難以透過正規管道完整收看。日本企業常將電視與網路廣告（CM）上傳至官方 YouTube 頻道，但以關鍵字搜尋時，結果會混入轉載、電視側錄、虛構廣告，以及與廣告無關的影片。本研究描述一套每月執行的篩選管線：以 YouTube Data API v3 分段搜尋，用規則排除明顯不符的影片，再由在消費級顯示卡上執行的 120 億參數語言模型，依文字中繼資料判斷是否為官方廣告。我們以 2026 年 11 月與 12 月的實際執行資料進行分析，主要發現如下：
 
 1. 搜尋階段是涵蓋率的主要瓶頸。12 月的 9 段搜尋中有 6 段達到頁數上限，估計漏掉約 425 支影片。
 2. 大量雜訊來自「CM」的其他意義，尤其是印度的首席部長（Chief Minister）。雜訊會隨時事改變：依 11 月資料選出的排除詞，在 11 月可去除 20.0% 的不當影片，在 12 月只剩 14.3%。
@@ -19,11 +19,38 @@
 
 ## Abstract
 
-Japanese companies often publish their commercials (CMs) on official YouTube channels, but keyword searches also return reuploads, TV recordings, fictional commercials and unrelated videos. We describe a monthly pipeline that searches YouTube in short time windows, removes obvious mismatches with rules, and classifies the remaining videos from text metadata with a 12-billion-parameter language model running on a consumer GPU. Using production data from November and December 2026, we find that (1) search is the main limit on coverage: six of nine December windows hit the page limit, missing an estimated 425 videos; (2) much of the noise comes from other meanings of "CM", especially India's Chief Ministers, and it shifts with current events, so exclusion terms chosen on November data matched 20.0% of rejected videos in November but only 14.3% in December; (3) switching the prompt from English to Japanese reduced errors from 15 to 7 on 146 reviewed videos; (4) the project author confirmed all 190 December videos published to the playlist so far as valid, although these cover only December 1-13, while in a random sample of 100 approved videos from the whole month, 2 were clear errors and 7 were debatable, which puts precision between about 91% and 98%; and (5) the model's stated confidence is nearly uninformative, with 95.0% of December verdicts at the maximum of 1.0.
+Japanese commercials are worth studying for their regional culture, visual and editing techniques, and humor, but they are hard to watch in full through legitimate channels outside Japan. Japanese companies often publish their commercials (CMs) on official YouTube channels, but keyword searches also return reuploads, TV recordings, fictional commercials and unrelated videos. We describe a monthly pipeline that searches YouTube in short time windows, removes obvious mismatches with rules, and classifies the remaining videos from text metadata with a 12-billion-parameter language model running on a consumer GPU. Using production data from November and December 2026, we find that (1) search is the main limit on coverage: six of nine December windows hit the page limit, missing an estimated 425 videos; (2) much of the noise comes from other meanings of "CM", especially India's Chief Ministers, and it shifts with current events, so exclusion terms chosen on November data matched 20.0% of rejected videos in November but only 14.3% in December; (3) switching the prompt from English to Japanese reduced errors from 15 to 7 on 146 reviewed videos; (4) the project author confirmed all 190 December videos published to the playlist so far as valid, although these cover only December 1-13, while in a random sample of 100 approved videos from the whole month, 2 were clear errors and 7 were debatable, which puts precision between about 91% and 98%; and (5) the model's stated confidence is nearly uninformative, with 95.0% of December verdicts at the maximum of 1.0.
 
 ## 1. 前言
 
-日本廣告製作精緻，值得觀摩，但在日本以外的地區不易透過正規管道收看。許多廣告主會將廣告上傳至自己的 YouTube 頻道，因此 YouTube 是合法且方便的來源。困難在於如何找到它們：YouTube 沒有「僅限官方頻道」的搜尋條件，API 也不提供頻道是否通過官方認證的欄位。
+### 1.1 研究動機：為何選擇日本廣告
+
+本研究以日本廣告為對象，有創作、取得管道與研究方法三方面的理由。
+
+**作品本身值得觀摩。** 本專案源自作者對日本廣告的興趣。作者認為它們製作精緻，尤其有三個值得取法之處：
+
+- **地域文化**：除了全國性品牌，地方企業、農會與地方政府也製作自己的廣告，呈現各地的物產、生活與認同。例如，福島縣楢葉町為當地的番薯乾製作廣告，歌曲由町公所職員組成的樂團創作；秋田縣的企業則以「東京卒業」系列廣告，描繪返鄉的主題。
+- **表現手法與設計語言**：廣告必須在 15 或 30 秒內完成敘事，因此剪接、轉場、構圖、字卡與聲音的安排都十分精練，可作為影像與設計工作的參考。
+- **幽默**：許多廣告以出人意料的情境、誇張的角色或反差製造笑點，讓觀眾在短時間內記住品牌。這也反映了日本的語言與社會文化。
+
+這些是作者的觀察，而廣告研究也指出日本廣告具有鮮明的特色。日本電視廣告以「軟性訴求」（soft sell）聞名 [1]，較常以情感而非資訊打動觀眾，有時只以非常間接的方式推銷商品 [2]。名人的使用也遠比歐美普遍：在一項跨國比較中，有主要人物的日本廣告有 47.6% 起用名人，美國為 20.7%，四個歐洲國家則在 16% 以下 [3]；其他研究對日本的估計約為 50% 至 70% [4]。
+
+要觀摩或研究這些特色，必須先有一份可靠且持續更新的作品清單。本研究處理的就是這個前置步驟，並不分析廣告的內容或風格。
+
+**在海外難以透過正規管道完整收看。** 作者在臺灣可以收看日本的 BS 衛星頻道，但依作者的觀察，其廣告不如地上波（無線電視）多元有趣。據作者所知，地上波頻道在海外沒有合適的正規收看管道，而作者不希望使用來源有疑慮的轉播服務。許多日本廣告主會將廣告上傳至自己的 YouTube 頻道，因此 YouTube 成為合法、公開且方便的替代來源。只收錄官方上傳的影片，也能讓觀看回到廣告主自己的頻道，而不是轉載者的頻道。
+
+**這是具有代表性的篩選難題。** 日本廣告同時具備適合自動篩選的線索與容易混淆的干擾：
+
+- **格式明確**：1990 年的研究發現，日本電視廣告最常見的長度是 15 秒 [2]。在本研究核准的影片中，15 秒左右（14 至 16 秒）仍是最常見的長度，11 月占 45.2%，12 月占 48.8%。
+- **來源分散**：11 月核准的 484 支影片來自 291 個頻道，其中 192 個頻道當月只有一支核准影片。除了全國性品牌，也有許多地方企業、學校與地方政府，因此難以只靠追蹤少數知名品牌來蒐集。
+- **名稱有歧義**：日本習慣以「CM」稱呼廣告，但這兩個字母在其他語言與領域中另有多種意義，使搜尋結果混入大量無關的影片（見第 4.3 節）。
+- **相似內容繁多**：舊廣告的轉載、電視側錄、虛構廣告與製作花絮，在標題上往往與官方廣告十分相似，必須綜合頻道與說明才能分辨。
+
+因此，日本廣告不只是作者感興趣的題材，也適合用來檢驗搜尋 API 與語言模型在高雜訊、多語言環境中的能力與限制。
+
+### 1.2 研究目標與問題
+
+困難在於如何找到這些官方影片：YouTube 沒有「僅限官方頻道」的搜尋條件，API 也不提供頻道是否通過官方認證的欄位。
 
 本專案的目標，是每月自動整理一份日本企業與品牌的官方廣告播放清單。這是一個高雜訊的篩選問題。2026 年 11 月符合時間與片長條件的 2,187 支影片中，最後只有 484 支（22.1%）獲得核准。
 
@@ -35,11 +62,11 @@ Japanese companies often publish their commercials (CMs) on official YouTube cha
 
 ## 2. 相關研究
 
-**YouTube 搜尋 API 的可靠性。** Rieder 等人 [1] 以 11 組查詢連續半年每週搜尋，發現相同查詢在不同時間會得到不同的影片，而且影片發布後 20 至 60 天內，可搜尋到的數量會大幅下降。Efstratiou [2] 以 12 週的重複查詢得到類似結論，認為搜尋端點的回傳結果變動很大，難以取得具代表性的歷史樣本。這些研究著重於 API 對學術研究的影響；本文則從實務角度，記錄這些限制如何影響每月執行的蒐集流程。
+**YouTube 搜尋 API 的可靠性。** Rieder 等人 [5] 以 11 組查詢連續半年每週搜尋，發現相同查詢在不同時間會得到不同的影片，而且影片發布後 20 至 60 天內，可搜尋到的數量會大幅下降。Efstratiou [6] 以 12 週的重複查詢得到類似結論，認為搜尋端點的回傳結果變動很大，難以取得具代表性的歷史樣本。這些研究著重於 API 對學術研究的影響；本文則從實務角度，記錄這些限制如何影響每月執行的蒐集流程。
 
-**以語言模型進行文字標註。** Gilardi 等人 [3] 指出，ChatGPT 在多項推文標註任務中，零樣本的準確率高於群眾外包人員。本文同樣採用零樣本分類，但使用可在個人電腦上執行的開放權重模型，處理的也是日文為主的中繼資料。
+**以語言模型進行文字標註。** Gilardi 等人 [7] 指出，ChatGPT 在多項推文標註任務中，零樣本的準確率高於群眾外包人員。本文同樣採用零樣本分類，但使用可在個人電腦上執行的開放權重模型，處理的也是日文為主的中繼資料。
 
-**語言模型的信心分數。** Xiong 等人 [4] 發現語言模型以文字表達信心時往往過度自信。第 4.5 節的結果與此一致。
+**語言模型的信心分數。** Xiong 等人 [8] 發現語言模型以文字表達信心時往往過度自信。第 4.5 節的結果與此一致。
 
 ## 3. 方法
 
@@ -127,7 +154,7 @@ AI 製作的廣告只要符合以上條件，仍視為官方廣告。
 
 從 12 月中旬開始，每日影片數由約 90 支增加為約 140 支，其中多數增量來自無假名影片。換言之，涵蓋率下降的主因不是日本廣告變多，而是雜訊占用了有限的搜尋頁數。
 
-此外，相同的查詢也會得到不同的結果。11 月的查詢在三個不同日期執行，分別取得 2,536、2,516 與 2,294 支候選影片。最後一次執行時，有 61 支先前已核准的影片沒有出現在搜尋結果中，約為該次 487 支核准影片的八分之一。這與 [1]、[2] 的觀察一致，因此管線會保留先前的核准結果，不只依賴當次搜尋。
+此外，相同的查詢也會得到不同的結果。11 月的查詢在三個不同日期執行，分別取得 2,536、2,516 與 2,294 支候選影片。最後一次執行時，有 61 支先前已核准的影片沒有出現在搜尋結果中，約為該次 487 支核准影片的八分之一。這與 [5]、[6] 的觀察一致，因此管線會保留先前的核准結果，不只依賴當次搜尋。
 
 ### 4.3 雜訊來源與排除詞（RQ2）
 
@@ -215,9 +242,9 @@ AI 製作的廣告只要符合以上條件，仍視為官方廣告。
 
 **「官方」不等於「廣告」。** 多數錯誤不是誤認上傳者，而是誤認影片的性質。提示詞必須說明影片本身在宣傳什麼，而不只是誰上傳了影片。
 
-**信心分數無法取代抽樣檢查。** 模型對正確與錯誤的判定幾乎都給滿分，因此定期隨機抽樣是較可靠的品質管控方式。改善方向包括多次取樣後比較一致性，這也是 [4] 所探討的方法之一。
+**信心分數無法取代抽樣檢查。** 模型對正確與錯誤的判定幾乎都給滿分，因此定期隨機抽樣是較可靠的品質管控方式。改善方向包括多次取樣後比較一致性，這也是 [8] 所探討的方法之一。
 
-**應盡早執行。** 若 [1] 觀察到的可搜尋性衰退也適用於此，補抓漏失的影片應盡量在發布後數週內完成。
+**應盡早執行。** 若 [5] 觀察到的可搜尋性衰退也適用於此，補抓漏失的影片應盡量在發布後數週內完成。
 
 ## 6. 研究限制
 
@@ -233,13 +260,19 @@ AI 製作的廣告只要符合以上條件，仍視為官方廣告。
 
 後續工作包括：以較短的搜尋時段重新執行 12 月並比較涵蓋率、實測 YouTube 排除詞的比對方式、由人工判讀 12 月下旬的核准影片與被拒絕的影片，以及建立官方頻道白名單，直接追蹤上傳清單以減少對搜尋的依賴。
 
+長期而言，累積的清單可作為內容研究的基礎，例如比較各地廣告的地域特色、分析剪接與轉場手法，或整理幽默的表現類型，進一步回應本研究最初的動機。
+
 ## 資料與程式
 
 程式碼、提示詞與設定皆公開於[本專案](https://github.com/hiroshiyui/japanese_cm_tube)。判定資料庫（`data/state.db`）與月度報表（`outputs/`）包含 YouTube 中繼資料，未納入版本控制，因此外部讀者無法直接重現本文的數字。本專案只整理 YouTube 影片連結，不下載或重新散布影片。
 
 ## 參考文獻
 
-1. Rieder, B., Padilla, A., & Coromina, Ò. (2025). Forgetful by design? A critical audit of YouTube's search API for academic research. *Information, Communication & Society*, 29(10), 3056–3075. <https://doi.org/10.1080/1369118X.2025.2591767>（預印本：[arXiv:2506.11727](https://arxiv.org/abs/2506.11727)）
-2. Efstratiou, A. (2025). On YouTube Search API Use in Research. *Internet Measurement Conference (IMC) 2025*. <https://doi.org/10.1145/3730567.3764492>（預印本：[arXiv:2506.04422](https://arxiv.org/abs/2506.04422)）
-3. Gilardi, F., Alizadeh, M., & Kubli, M. (2023). ChatGPT outperforms crowd workers for text-annotation tasks. *Proceedings of the National Academy of Sciences*, 120(30), e2305016120. <https://doi.org/10.1073/pnas.2305016120>
-4. Xiong, M., Hu, Z., Lu, X., Li, Y., Fu, J., He, J., & Hooi, B. (2024). Can LLMs Express Their Uncertainty? An Empirical Evaluation of Confidence Elicitation in LLMs. *ICLR 2024*. [arXiv:2306.13063](https://arxiv.org/abs/2306.13063)
+1. Johansson, J. K. (1994). The Sense of "Nonsense": Japanese TV Advertising. *Journal of Advertising*, 23(1), 17–26. <https://doi.org/10.1080/00913367.1994.10673428>
+2. Ramaprasad, J., & Hasegawa, K. (1990). An Analysis of Japanese Television Commercials. *Journalism Quarterly*, 67(4), 1025–1033. <https://doi.org/10.1177/107769909006700403>
+3. Praet, C. L. C. (2001). Japanese Advertising, the World's Number One Celebrity Showcase? A Cross-Cultural Comparison of the Frequency of Celebrity Appearances in TV Advertising. In M. S. Roberts & R. L. King (Eds.), *The Proceedings of the 2001 Special Asia-Pacific Conference of the American Academy of Advertising* (pp. 6–13). [全文 PDF](https://www.otaru-uc.ac.jp/~praetcar/Home_page/publications_and_Conference_presentations_files/Paper%20AAA%20congres%20June%202001.pdf)
+4. Prieler, M., Kohlbacher, F., Hagiwara, S., & Arima, A. (2010). Older Celebrity versus Non-Celebrity Television Advertising: A Japanese Perspective. *Keio Communication Review*, 32, 5–23. [全文 PDF](https://www.dijtokyo.org/wp-content/uploads/2016/09/keio_comm_rev_32.pdf)
+5. Rieder, B., Padilla, A., & Coromina, Ò. (2025). Forgetful by design? A critical audit of YouTube's search API for academic research. *Information, Communication & Society*, 29(10), 3056–3075. <https://doi.org/10.1080/1369118X.2025.2591767>（預印本：[arXiv:2506.11727](https://arxiv.org/abs/2506.11727)）
+6. Efstratiou, A. (2025). On YouTube Search API Use in Research. *Internet Measurement Conference (IMC) 2025*. <https://doi.org/10.1145/3730567.3764492>（預印本：[arXiv:2506.04422](https://arxiv.org/abs/2506.04422)）
+7. Gilardi, F., Alizadeh, M., & Kubli, M. (2023). ChatGPT outperforms crowd workers for text-annotation tasks. *Proceedings of the National Academy of Sciences*, 120(30), e2305016120. <https://doi.org/10.1073/pnas.2305016120>
+8. Xiong, M., Hu, Z., Lu, X., Li, Y., Fu, J., He, J., & Hooi, B. (2024). Can LLMs Express Their Uncertainty? An Empirical Evaluation of Confidence Elicitation in LLMs. *ICLR 2024*. [arXiv:2306.13063](https://arxiv.org/abs/2306.13063)
