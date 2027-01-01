@@ -3,7 +3,7 @@
 # 刪除或註解任一行即恢復內建預設值。金鑰請放在 .env_yt_api，不要寫在這裡。
 
 # --- 搜尋 ---
-query = "CM|TVCM|WebCM -総集編 -まとめ -CM集"
+query = "CM|TVCM|WebCM -総集編 -まとめ -CM集 -vijay -yogi -bjp -punk -wwe -架空"
 window_days = 4        # 每段搜尋的天數；報表的 Truncated windows 大於 0 時請縮短
 max_pages = 10         # 每段搜尋的頁數上限（每頁 50 筆）
 buffer_days = 1        # 搜尋區間前後多抓的天數
