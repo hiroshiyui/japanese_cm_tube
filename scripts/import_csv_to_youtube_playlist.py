@@ -10,11 +10,14 @@ from urllib.parse import parse_qs, urlparse
 
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 try:
     from .helper_logger import get_logger
+    from .helper_youtube import NETWORK_ERRORS, describe_error, execute_request, is_quota_error
 except ImportError:
     from helper_logger import get_logger
+    from helper_youtube import NETWORK_ERRORS, describe_error, execute_request, is_quota_error
 
 REQUIRED_ENV_VARS = ("YT_API_KEY", "YT_CLIENT_ID", "YT_CLIENT_SECRET")
 REDIRECT_HOST = "127.0.0.1"
@@ -110,10 +113,10 @@ def select_csv() -> list[dict[str, str]]:
 def find_or_create_playlist(youtube, title: str) -> str:
     page_token: str | None = None
     while True:
-        response = (
-            youtube.playlists()
-            .list(part="snippet", mine=True, maxResults=50, pageToken=page_token)
-            .execute()
+        response = execute_request(
+            youtube.playlists().list(
+                part="snippet", mine=True, maxResults=50, pageToken=page_token
+            )
         )
         for item in response.get("items", []):
             if item.get("snippet", {}).get("title") == title:
@@ -134,15 +137,13 @@ def get_existing_video_ids(youtube, playlist_id: str) -> set[str]:
     video_ids: set[str] = set()
     page_token: str | None = None
     while True:
-        response = (
-            youtube.playlistItems()
-            .list(
+        response = execute_request(
+            youtube.playlistItems().list(
                 part="snippet",
                 playlistId=playlist_id,
                 maxResults=50,
                 pageToken=page_token,
             )
-            .execute()
         )
         for item in response.get("items", []):
             video_id = item.get("snippet", {}).get("resourceId", {}).get("videoId")
@@ -178,7 +179,7 @@ def main() -> None:
                 continue
 
             logger.info("Adding '%s' to playlist...", video_id)
-            youtube.playlistItems().insert(
+            request = youtube.playlistItems().insert(
                 part="snippet",
                 body={
                     "snippet": {
@@ -189,7 +190,18 @@ def main() -> None:
                         },
                     }
                 },
-            ).execute()
+            )
+            try:
+                execute_request(request, logger, retry_temporary=False)
+            except (HttpError, *NETWORK_ERRORS) as exc:
+                if is_quota_error(exc):
+                    message = "Daily quota reached; run this again after it resets to add the rest."
+                    logger.warning(message)
+                    print(message)
+                    break
+                logger.warning("Could not add '%s': %s", video_id, describe_error(exc))
+                print(f"Could not add {video_id}: {describe_error(exc)}")
+                continue
             existing_video_ids.add(video_id)
             time.sleep(1)
     except Exception:

@@ -4,17 +4,24 @@
 import calendar
 import csv
 from datetime import datetime, timezone
+import logging
 import os
 import re
 import sys
 import time
 
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 try:
     from .helper_logger import get_logger
+    from .helper_youtube import SEARCH_INTERVAL_SECONDS, execute_request, is_quota_error
 except ImportError:
     from helper_logger import get_logger
+    from helper_youtube import SEARCH_INTERVAL_SECONDS, execute_request, is_quota_error
+
+# The daily limit of 100 searches is shared with the monthly pipeline.
+MAX_SEARCH_PAGES = 10
 
 CSV_HEADERS = [
     "id",
@@ -90,34 +97,58 @@ def _month_range(year: int, month: int) -> dict[str, str]:
     return {"from": _to_rfc3339(start), "to": _to_rfc3339(end)}
 
 
-def get_japanese_cm_videos(youtube, period: dict[str, str] | None = None) -> list[dict]:
+def get_japanese_cm_videos(
+    youtube, period: dict[str, str] | None = None, logger=None
+) -> list[dict]:
+    """Search for videos, newest first, up to MAX_SEARCH_PAGES pages of 50."""
     if period is None:
         period = today()
 
     items: list[dict] = []
     page_token: str | None = None
-    while True:
-        response = (
-            youtube.search()
-            .list(
-                part="snippet",
-                type="video",
-                q="CM",
-                relevanceLanguage="ja-JP",
-                videoDuration="short",
-                order="date",
-                publishedAfter=period["from"],
-                publishedBefore=period["to"],
-                maxResults=50,
-                pageToken=page_token,
+    pages = 0
+    outcome = ""
+    while pages < MAX_SEARCH_PAGES:
+        try:
+            response = execute_request(
+                youtube.search().list(
+                    part="snippet",
+                    type="video",
+                    q="CM",
+                    relevanceLanguage="ja-JP",
+                    videoDuration="short",
+                    order="date",
+                    publishedAfter=period["from"],
+                    publishedBefore=period["to"],
+                    maxResults=50,
+                    pageToken=page_token,
+                ),
+                logger,
+                interval_seconds=SEARCH_INTERVAL_SECONDS,
             )
-            .execute()
-        )
+        except HttpError as exc:
+            if not is_quota_error(exc):
+                raise
+            outcome = " (search quota used up, older videos missed)"
+            break
+        pages += 1
         items.extend(response.get("items", []))
         page_token = response.get("nextPageToken")
         if not page_token:
             break
+    else:
+        outcome = " (page limit reached, older videos missed)"
 
+    if logger:
+        logger.log(
+            logging.WARNING if outcome else logging.INFO,
+            "Search window %s .. %s: %d page(s)%s, %d candidates so far.",
+            period["from"],
+            period["to"],
+            pages,
+            outcome,
+            len(items),
+        )
     return items
 
 
@@ -127,7 +158,7 @@ def save_japanese_cm_videos(
     if period is None:
         period = today()
 
-    videos = get_japanese_cm_videos(youtube, period)
+    videos = get_japanese_cm_videos(youtube, period, logger)
     output_path = f"{int(time.time())}.csv"
     channel_descriptions: dict[str, str] = {}
 
@@ -137,10 +168,8 @@ def save_japanese_cm_videos(
 
         for item in videos:
             video_id = item["id"]["videoId"]
-            video_resp = (
-                youtube.videos()
-                .list(part="snippet,statistics", id=video_id)
-                .execute()
+            video_resp = execute_request(
+                youtube.videos().list(part="snippet,statistics", id=video_id), logger
             )
             video_items = video_resp.get("items", [])
             if not video_items:
@@ -153,10 +182,8 @@ def save_japanese_cm_videos(
 
             ch_id = snippet.get("channelId", "")
             if ch_id not in channel_descriptions:
-                ch_resp = (
-                    youtube.channels()
-                    .list(part="snippet", id=ch_id)
-                    .execute()
+                ch_resp = execute_request(
+                    youtube.channels().list(part="snippet", id=ch_id), logger
                 )
                 ch_items = ch_resp.get("items", [])
                 channel_descriptions[ch_id] = (
