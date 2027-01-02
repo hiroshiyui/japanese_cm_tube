@@ -4,7 +4,7 @@
 
 # --- 搜尋 ---
 query = "CM|TVCM|WebCM -総集編 -まとめ -CM集 -vijay -yojana -bjp -punk -wwe -架空"
-window_days = 2        # 每段搜尋的天數；報表的 Truncated windows 大於 0 時請縮短（更改後會重新搜尋）
+window_days = 1        # 每段搜尋的天數；報表的 Truncated windows 大於 0 時請縮短（更改後會重新搜尋）
 max_pages = 10         # 每段搜尋的頁數上限（每頁 50 筆）
 buffer_days = 0        # 搜尋區間前後多抓的天數
 

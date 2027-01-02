@@ -35,8 +35,8 @@ anything else, ask what was meant instead of guessing.
      ```
 
      If it fails, stop and ask the user to run `! make auth_youtube`.
-   - A busy month can need more than the 100 daily searches (December 2026: up to
-     about 133). Finished search windows are saved for 7 days, so the next run
+   - A busy month can need more than the 100 daily searches (December 2026: an
+     estimated 150-180 with 1-day windows). Finished search windows are saved for 7 days, so the next run
      continues with the rest. The quota
      resets at midnight US Pacific time; get that moment in local time with
      `date -d 'TZ="America/Los_Angeles" today 00:00'`. Add up the `page(s)`
