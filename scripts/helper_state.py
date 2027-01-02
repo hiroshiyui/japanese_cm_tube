@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """State persistence and channel allowlist/denylist helpers for the CM pipeline."""
 
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+import fcntl
+import glob
 import json
 import os
 import sqlite3
-from typing import Any
+from typing import Any, Iterator
 
 DEFAULT_STATE_DB = "data/state.db"
 DEFAULT_ALLOWLIST_PATH = "data/channel_allowlist.json"
 DEFAULT_DENYLIST_PATH = "data/channel_denylist.json"
+BACKUPS_TO_KEEP = 7
 
 
 def _utc_now_iso() -> str:
@@ -69,6 +73,49 @@ def append_channel_list_entry(
     return True
 
 
+class AlreadyRunningError(RuntimeError):
+    """Another pipeline run is using the same state database."""
+
+
+@contextmanager
+def single_run_lock(db_path: str = DEFAULT_STATE_DB) -> Iterator[None]:
+    """Allow one pipeline run at a time. The system releases the lock if the run dies."""
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+    with open(f"{db_path}.lock", mode="w", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AlreadyRunningError(
+                "Another pipeline run is still active; wait until it has finished."
+            ) from None
+        yield
+
+
+def backup_state(db_path: str = DEFAULT_STATE_DB, keep: int = BACKUPS_TO_KEEP) -> str:
+    """Copy the state database to backups/, once a day, and keep the newest copies.
+
+    Returns the path of the new copy, or "" if none was needed.
+    """
+    if not os.path.exists(db_path):
+        return ""
+    folder = os.path.join(os.path.dirname(db_path), "backups")
+    stem = os.path.splitext(os.path.basename(db_path))[0]
+    path = os.path.join(folder, f"{stem}-{datetime.now():%Y-%m-%d}.db")
+    if os.path.exists(path):
+        return ""
+    os.makedirs(folder, exist_ok=True)
+    unfinished = f"{path}.tmp"
+    if os.path.exists(unfinished):
+        os.remove(unfinished)
+    with closing(sqlite3.connect(db_path)) as source, closing(sqlite3.connect(unfinished)) as copy:
+        source.backup(copy)
+    os.replace(unfinished, path)
+    dated = f"{glob.escape(os.path.join(folder, stem))}-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].db"
+    for old in sorted(glob.glob(dated))[:-keep]:
+        os.remove(old)
+    return path
+
+
 class PipelineState:
     """SQLite state store for incremental deduplication and playlist tracking."""
 
@@ -114,6 +161,20 @@ class PipelineState:
             )
             """
         )
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS playlists (title TEXT PRIMARY KEY, playlist_id TEXT)"
+        )
+        self.conn.commit()
+
+    def get_playlist_id(self, title: str) -> str | None:
+        """Return the ID of the playlist created for this title, even if it was renamed since."""
+        row = self.conn.execute(
+            "SELECT playlist_id FROM playlists WHERE title = ?", (title,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def save_playlist_id(self, title: str, playlist_id: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO playlists VALUES (?, ?)", (title, playlist_id))
         self.conn.commit()
 
     def get_search_window(

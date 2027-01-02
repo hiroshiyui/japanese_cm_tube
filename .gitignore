@@ -6,4 +6,6 @@ __pycache__/
 *.py[cod]
 .yt_token.json
 data/state.db
+data/state.db.lock
+data/backups/
 outputs/

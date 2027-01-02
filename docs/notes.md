@@ -31,6 +31,7 @@
 | 月度管線 | [scripts/monthly_cm_pipeline.py](../scripts/monthly_cm_pipeline.py) | 串接三段式抓取、批次補齊、過濾、輸出報表與同步私人播放清單（`privacyStatus: "private"`） |
 | LLM 分類 | [scripts/helper_llm_filter.py](../scripts/helper_llm_filter.py) | 透過本機 `llama-server`（Gemma 4 12B，關閉 thinking）執行結構化 JSON 文字判別（不進行縮圖過濾） |
 | 狀態與清單 | [scripts/helper_state.py](../scripts/helper_state.py) | 管理 `data/state.db` SQLite 增量快取與 `data/channel_allowlist.json` / `data/channel_denylist.json` |
+| API 錯誤處理 | [scripts/helper_youtube.py](../scripts/helper_youtube.py) | 區分每日配額、每分鐘限制與暫時性錯誤，並決定是否等待重試 |
 | OAuth 授權 | [scripts/helper_auth.py](../scripts/helper_auth.py) | 支援 `YT_REFRESH_TOKEN`、`.yt_token.json`（權限 `0600`）與本機 `127.0.0.1:5566` 互動授權 |
 | Markdown 輸出 | [scripts/helper_markdown.py](../scripts/helper_markdown.py) | 輸出含內嵌 YouTube 播放器／縮圖連結的驗證文件，並支援既有 CSV 轉檔 |
 | 獨立工具 | [scripts/save_japanese_cm_videos.py](../scripts/save_japanese_cm_videos.py)、[scripts/import_csv_to_youtube_playlist.py](../scripts/import_csv_to_youtube_playlist.py) | 分離式抓取 CSV 與互動式匯入播放清單 |

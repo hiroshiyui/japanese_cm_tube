@@ -13,6 +13,7 @@ Pipeline stages (aligned with docs/notes.md):
 import argparse
 import calendar
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 import os
@@ -29,6 +30,7 @@ try:
     from .helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
     from .helper_llm_filter import (
         MAX_NON_JAPANESE_SHARE,
+        LLMError,
         LocalCMClassifier,
         decide_classification,
     )
@@ -38,14 +40,25 @@ try:
         DEFAULT_ALLOWLIST_PATH,
         DEFAULT_DENYLIST_PATH,
         DEFAULT_STATE_DB,
+        AlreadyRunningError,
         PipelineState,
         append_channel_list_entry,
+        backup_state,
         load_channel_list,
+        single_run_lock,
+    )
+    from .helper_youtube import (
+        NETWORK_ERRORS,
+        SEARCH_INTERVAL_SECONDS,
+        describe_error,
+        execute_request,
+        is_quota_error,
     )
 except ImportError:
     from helper_auth import DEFAULT_TOKEN_PATH, get_youtube_credentials
     from helper_llm_filter import (
         MAX_NON_JAPANESE_SHARE,
+        LLMError,
         LocalCMClassifier,
         decide_classification,
     )
@@ -55,9 +68,19 @@ except ImportError:
         DEFAULT_ALLOWLIST_PATH,
         DEFAULT_DENYLIST_PATH,
         DEFAULT_STATE_DB,
+        AlreadyRunningError,
         PipelineState,
         append_channel_list_entry,
+        backup_state,
         load_channel_list,
+        single_run_lock,
+    )
+    from helper_youtube import (
+        NETWORK_ERRORS,
+        SEARCH_INTERVAL_SECONDS,
+        describe_error,
+        execute_request,
+        is_quota_error,
     )
 
 JST = timezone(timedelta(hours=9))
@@ -65,10 +88,9 @@ DEFAULT_QUERY = "CM|TVCM|WebCM -総集編 -まとめ -CM集"
 DEFAULT_OUTPUT_DIR = "outputs"
 DEFAULT_CONFIG_PATH = "config.toml"
 DEFAULT_PLAYLIST_PREFIX = "日本の公式CM集"
-# About 100 searches within 35 seconds were refused, so send at most one per second.
-SEARCH_INTERVAL_SECONDS = 1.0
-SEARCH_RATE_LIMIT_WAIT_SECONDS = 65
-SEARCH_RATE_LIMIT_RETRIES = 2
+# Stop judging or adding videos after this many failures in a row: the cause is then
+# probably not the video itself.
+MAX_FAILURES_IN_A_ROW = 5
 # How long saved search results are used instead of searching again.
 SEARCH_REUSE_DAYS = 7
 # Options that only make sense for a single run, so the config file may not set them.
@@ -243,32 +265,6 @@ def split_window(
     return windows
 
 
-def is_quota_error(exc: HttpError) -> bool:
-    """Return True if YouTube refused a request because a quota or rate limit was reached."""
-    return exc.resp.status in (403, 429) and any(
-        reason in str(exc) for reason in ("quotaExceeded", "rateLimitExceeded", "dailyLimitExceeded")
-    )
-
-
-def execute_search(request, logger=None) -> dict[str, Any]:
-    """Run one search.list request, staying under the limit of searches per minute."""
-    for attempt in range(SEARCH_RATE_LIMIT_RETRIES + 1):
-        time.sleep(SEARCH_INTERVAL_SECONDS)
-        try:
-            return request.execute()
-        except HttpError as exc:
-            per_minute = is_quota_error(exc) and "per minute" in str(exc)
-            if not per_minute or attempt == SEARCH_RATE_LIMIT_RETRIES:
-                raise
-            if logger:
-                logger.warning(
-                    "Too many searches per minute; trying again in %d seconds.",
-                    SEARCH_RATE_LIMIT_WAIT_SECONDS,
-                )
-            time.sleep(SEARCH_RATE_LIMIT_WAIT_SECONDS)
-    raise AssertionError("unreachable")
-
-
 def fetch_search_candidates(
     youtube,
     query: str,
@@ -313,7 +309,7 @@ def fetch_search_candidates(
             pages = 0
             try:
                 while pages < max_pages:
-                    response = execute_search(
+                    response = execute_request(
                         youtube.search().list(
                             part="snippet",
                             type="video",
@@ -327,7 +323,8 @@ def fetch_search_candidates(
                             maxResults=50,
                             pageToken=page_token,
                         ),
-                        logger=logger,
+                        logger,
+                        interval_seconds=SEARCH_INTERVAL_SECONDS,
                     )
                     pages += 1
                     for item in response.get("items", []):
@@ -375,6 +372,7 @@ def fetch_allowlist_upload_candidates(
     allowlist_ids: set[str],
     window_start: datetime,
     max_pages_per_channel: int = 2,
+    logger=None,
 ) -> dict[str, str]:
     """Fetch recent uploads from allowlisted channels using low-quota playlistItems.list."""
     if not allowlist_ids:
@@ -383,10 +381,8 @@ def fetch_allowlist_upload_candidates(
     candidates: dict[str, str] = {}
     uploads_playlists: list[str] = []
     for batch in _chunks(sorted(allowlist_ids), 50):
-        resp = (
-            youtube.channels()
-            .list(part="contentDetails", id=",".join(batch))
-            .execute()
+        resp = execute_request(
+            youtube.channels().list(part="contentDetails", id=",".join(batch)), logger
         )
         for ch in resp.get("items", []):
             uploads_id = (
@@ -400,16 +396,23 @@ def fetch_allowlist_upload_candidates(
     for playlist_id in uploads_playlists:
         page_token: str | None = None
         for _ in range(max_pages_per_channel):
-            resp = (
-                youtube.playlistItems()
-                .list(
-                    part="contentDetails",
-                    playlistId=playlist_id,
-                    maxResults=50,
-                    pageToken=page_token,
+            try:
+                resp = execute_request(
+                    youtube.playlistItems().list(
+                        part="contentDetails",
+                        playlistId=playlist_id,
+                        maxResults=50,
+                        pageToken=page_token,
+                    ),
+                    logger,
                 )
-                .execute()
-            )
+            except HttpError as exc:
+                if exc.resp.status != 404:
+                    raise
+                # YouTube answers playlistNotFound for a channel without uploads.
+                if logger:
+                    logger.warning("No uploads found in playlist '%s'.", playlist_id)
+                break
             stop_channel = False
             for item in resp.get("items", []):
                 details = item.get("contentDetails", {})
@@ -436,6 +439,7 @@ def enrich_candidates(
     target_end: datetime,
     min_duration: int = 5,
     max_duration: int = 240,
+    logger=None,
 ) -> list[dict[str, Any]]:
     """Batch-fetch video and channel metadata and filter to exact target month & duration."""
     if not candidate_sources:
@@ -443,10 +447,11 @@ def enrich_candidates(
 
     raw_videos: list[dict[str, Any]] = []
     for batch in _chunks(list(candidate_sources.keys()), 50):
-        resp = (
-            youtube.videos()
-            .list(part="snippet,statistics,contentDetails", id=",".join(batch))
-            .execute()
+        resp = execute_request(
+            youtube.videos().list(
+                part="snippet,statistics,contentDetails", id=",".join(batch)
+            ),
+            logger,
         )
         raw_videos.extend(resp.get("items", []))
 
@@ -492,10 +497,8 @@ def enrich_candidates(
 
     channel_map: dict[str, dict[str, str]] = {}
     for batch in _chunks(sorted(channel_ids), 50):
-        resp = (
-            youtube.channels()
-            .list(part="snippet", id=",".join(batch))
-            .execute()
+        resp = execute_request(
+            youtube.channels().list(part="snippet", id=",".join(batch)), logger
         )
         for ch in resp.get("items", []):
             ch_snippet = ch.get("snippet", {})
@@ -535,12 +538,27 @@ def classify_candidates(
         "denylisted": 0,
         "heuristic_rejected": 0,
         "ai_text_calls": 0,
-        "ai_cap_deferred": 0,
+        "not_judged": 0,
         "approved": 0,
         "review": 0,
         "rejected": 0,
     }
     results: list[dict[str, Any]] = []
+    llm_failures_in_a_row = 0
+
+    def defer(row: dict[str, Any], source: str, reason: str) -> None:
+        """List a video for review without saving a verdict, so the next run judges it."""
+        stats["not_judged"] += 1
+        row.update(
+            {
+                "decision": "review",
+                "confidence": 0.0,
+                "source": source,
+                "is_jp_brand_official": "",
+                "is_reupload_or_compilation": "",
+                "reason": reason,
+            }
+        )
 
     for video in candidates:
         vid = video["id"]
@@ -600,68 +618,64 @@ def classify_candidates(
             )
             state.upsert_video({"video_id": vid, **row})
         elif classifier is None:
-            row.update(
-                {
-                    "decision": "review",
-                    "confidence": 0.0,
-                    "source": "no_ai",
-                    "is_jp_brand_official": "",
-                    "is_reupload_or_compilation": "",
-                    "reason": "AI classification skipped.",
-                }
-            )
+            defer(row, "no_ai", "AI classification skipped.")
         elif stats["ai_text_calls"] >= max_ai_calls:
-            stats["ai_cap_deferred"] += 1
-            row.update(
-                {
-                    "decision": "review",
-                    "confidence": 0.0,
-                    "source": "ai_cap",
-                    "is_jp_brand_official": "",
-                    "is_reupload_or_compilation": "",
-                    "reason": f"Exceeded max_ai_calls ({max_ai_calls}); deferred for review.",
-                }
-            )
+            defer(row, "ai_cap", f"Exceeded max_ai_calls ({max_ai_calls}); deferred for review.")
+        elif llm_failures_in_a_row >= MAX_FAILURES_IN_A_ROW:
+            defer(row, "llm_error", "The local LLM stopped working; not judged yet.")
         else:
             stats["ai_text_calls"] += 1
-            text_result = classifier.classify_text(video)
-            decision, conf, reason = decide_classification(
-                text_result,
-                approve_threshold=approve_threshold,
-            )
-            row.update(
-                {
-                    "decision": decision,
-                    "confidence": round(conf, 4),
-                    "source": "llm_text",
-                    "is_jp_brand_official": int(text_result.is_jp_brand_official),
-                    "is_reupload_or_compilation": int(text_result.is_reupload_or_compilation),
-                    "reason": reason,
-                }
-            )
-            state.upsert_video({"video_id": vid, **row})
-
-            if (
-                auto_allowlist
-                and decision == "approved"
-                and text_result.is_jp_brand_official
-                and conf >= 0.92
-                and ch_id
-            ):
-                added = append_channel_list_entry(
-                    allowlist_path,
-                    ch_id,
-                    name=video.get("channel_title", ""),
-                    note=f"Auto-added via high-confidence local LLM match ({conf:.2f})",
-                )
-                if added:
-                    allowlist_ids.add(ch_id)
-                    if logger:
-                        logger.info(
-                            "Auto-added channel '%s' (%s) to allowlist.",
-                            video.get("channel_title", ""),
-                            ch_id,
+            try:
+                text_result = classifier.classify_text(video)
+            except LLMError as exc:
+                llm_failures_in_a_row += 1
+                defer(row, "llm_error", "The local LLM failed on this video; not judged yet.")
+                if logger:
+                    logger.warning("Video %s not judged: %s", vid, exc)
+                    if llm_failures_in_a_row == MAX_FAILURES_IN_A_ROW:
+                        logger.warning(
+                            "Judging stopped: the local LLM failed %d times in a row.",
+                            llm_failures_in_a_row,
                         )
+            else:
+                llm_failures_in_a_row = 0
+                decision, conf, reason = decide_classification(
+                    text_result,
+                    approve_threshold=approve_threshold,
+                )
+                row.update(
+                    {
+                        "decision": decision,
+                        "confidence": round(conf, 4),
+                        "source": "llm_text",
+                        "is_jp_brand_official": int(text_result.is_jp_brand_official),
+                        "is_reupload_or_compilation": int(text_result.is_reupload_or_compilation),
+                        "reason": reason,
+                    }
+                )
+                state.upsert_video({"video_id": vid, **row})
+
+                if (
+                    auto_allowlist
+                    and decision == "approved"
+                    and text_result.is_jp_brand_official
+                    and conf >= 0.92
+                    and ch_id
+                ):
+                    added = append_channel_list_entry(
+                        allowlist_path,
+                        ch_id,
+                        name=video.get("channel_title", ""),
+                        note=f"Auto-added via high-confidence local LLM match ({conf:.2f})",
+                    )
+                    if added:
+                        allowlist_ids.add(ch_id)
+                        if logger:
+                            logger.info(
+                                "Auto-added channel '%s' (%s) to allowlist.",
+                                video.get("channel_title", ""),
+                                ch_id,
+                            )
 
         row["be_excluded"] = 0 if row["decision"] == "approved" else 1
         stats[row["decision"]] += 1
@@ -685,22 +699,42 @@ def write_results_csv(
     return output_path
 
 
-def find_or_create_private_playlist(
-    youtube, title: str, description: str = ""
-) -> tuple[str, bool]:
-    """Find an existing playlist by exact title or create a new PRIVATE playlist.
+@dataclass
+class PlaylistSync:
+    """Result of adding approved videos to the playlist."""
 
+    playlist_id: str = ""
+    added: int = 0
+    skipped: int = 0  # already in the playlist
+    failed: int = 0  # refused by YouTube; the next run tries them again
+    left: int = 0  # not tried, because adding stopped early
+    stopped: str = ""  # why adding stopped early
+
+
+def find_or_create_private_playlist(
+    youtube, title: str, state: PipelineState, description: str = "", logger=None
+) -> tuple[str, bool]:
+    """Find the playlist for this title, or create a new PRIVATE playlist.
+
+    The playlist used before is found by its ID, so it can be renamed on YouTube.
     Returns (playlist_id, whether it was just created).
     """
+    if saved_id := state.get_playlist_id(title):
+        response = execute_request(youtube.playlists().list(part="id", id=saved_id), logger)
+        if response.get("items"):
+            return saved_id, False
+
     page_token: str | None = None
     while True:
-        response = (
-            youtube.playlists()
-            .list(part="snippet", mine=True, maxResults=50, pageToken=page_token)
-            .execute()
+        response = execute_request(
+            youtube.playlists().list(
+                part="snippet", mine=True, maxResults=50, pageToken=page_token
+            ),
+            logger,
         )
         for item in response.get("items", []):
             if item.get("snippet", {}).get("title") == title:
+                state.save_playlist_id(title, item["id"])
                 return item["id"], False
         page_token = response.get("nextPageToken")
         if not page_token:
@@ -713,17 +747,22 @@ def find_or_create_private_playlist(
     if description:
         body["snippet"]["description"] = description
 
-    created = youtube.playlists().insert(part="snippet,status", body=body).execute()
+    created = execute_request(
+        youtube.playlists().insert(part="snippet,status", body=body),
+        logger,
+        retry_temporary=False,
+    )
+    state.save_playlist_id(title, created["id"])
     return created["id"], True
 
 
 def add_video_to_playlist(
-    youtube, playlist_id: str, video_id: str, not_found_retries: int = 0
+    youtube, playlist_id: str, video_id: str, new_playlist_retries: int = 0, logger=None
 ) -> None:
     """Add a video to a playlist.
 
-    YouTube can answer playlistNotFound for a few seconds after creating a playlist;
-    not_found_retries is how often to wait and try again in that case.
+    For a few seconds after creating a playlist, YouTube can answer playlistNotFound or
+    409 alreadyExists; new_playlist_retries is how often to wait and try again then.
     """
     request = youtube.playlistItems().insert(
         part="snippet",
@@ -734,29 +773,29 @@ def add_video_to_playlist(
             }
         },
     )
-    for attempt in range(not_found_retries + 1):
+    for attempt in range(new_playlist_retries + 1):
         try:
-            request.execute()
+            execute_request(request, logger, retry_temporary=False)
             return
         except HttpError as exc:
-            if "playlistNotFound" not in str(exc) or attempt == not_found_retries:
+            not_ready = "playlistNotFound" in str(exc) or exc.resp.status == 409
+            if not not_ready or attempt == new_playlist_retries:
                 raise
             time.sleep(2**attempt)
 
 
-def get_existing_playlist_video_ids(youtube, playlist_id: str) -> set[str]:
+def get_existing_playlist_video_ids(youtube, playlist_id: str, logger=None) -> set[str]:
     video_ids: set[str] = set()
     page_token: str | None = None
     while True:
-        response = (
-            youtube.playlistItems()
-            .list(
+        response = execute_request(
+            youtube.playlistItems().list(
                 part="snippet",
                 playlistId=playlist_id,
                 maxResults=50,
                 pageToken=page_token,
-            )
-            .execute()
+            ),
+            logger,
         )
         for item in response.get("items", []):
             vid = item.get("snippet", {}).get("resourceId", {}).get("videoId")
@@ -776,38 +815,84 @@ def sync_private_playlist(
     description: str = "",
     sleep_seconds: float = 1.0,
     logger=None,
-) -> tuple[str, int, int]:
+) -> PlaylistSync:
     """Ensure approved videos are present in the private playlist.
 
-    Returns (playlist_id, added_count, skipped_existing_count).
+    A video that YouTube refuses is skipped. Adding stops when the daily quota is used
+    up, or after MAX_FAILURES_IN_A_ROW failures; the next run continues from there.
     """
     approved = [row for row in results if row["decision"] == "approved"]
-    playlist_id, created = find_or_create_private_playlist(youtube, title, description)
-    # A new playlist is empty, and listing it right away can fail with playlistNotFound.
-    existing_ids = set() if created else get_existing_playlist_video_ids(youtube, playlist_id)
+    sync = PlaylistSync(left=len(approved))
+    try:
+        sync.playlist_id, created = find_or_create_private_playlist(
+            youtube, title, state, description, logger
+        )
+        # A new playlist is empty, and listing it right away can fail with playlistNotFound.
+        existing_ids = (
+            set()
+            if created
+            else get_existing_playlist_video_ids(youtube, sync.playlist_id, logger)
+        )
+    except HttpError as exc:
+        if not is_quota_error(exc):
+            raise
+        sync.stopped = "daily quota reached"
+        if logger:
+            logger.warning("Adding stopped: %s, %d video(s) left.", sync.stopped, sync.left)
+        return sync
 
-    added = 0
-    skipped = 0
+    failures_in_a_row = 0
     for row in approved:
         vid = row["id"]
         if vid in existing_ids:
-            skipped += 1
+            sync.skipped += 1
+            sync.left -= 1
+            # Missing if an earlier run stopped between adding the video and saving that.
+            if not (state.get_video(vid) or {}).get("playlist_id"):
+                state.mark_added_to_playlist(vid, sync.playlist_id)
             if logger:
-                logger.info("Skip existing video in playlist '%s': %s", playlist_id, vid)
+                logger.info(
+                    "Skip existing video in playlist '%s': %s", sync.playlist_id, vid
+                )
             continue
 
-        add_video_to_playlist(
-            youtube, playlist_id, vid, not_found_retries=5 if created and added == 0 else 0
-        )
+        try:
+            add_video_to_playlist(
+                youtube,
+                sync.playlist_id,
+                vid,
+                new_playlist_retries=5 if created and sync.added == 0 else 0,
+                logger=logger,
+            )
+        except (HttpError, *NETWORK_ERRORS) as exc:
+            if is_quota_error(exc):
+                sync.stopped = "daily quota reached"
+                break
+            sync.failed += 1
+            sync.left -= 1
+            failures_in_a_row += 1
+            if logger:
+                logger.warning(
+                    "Could not add '%s' (%s): %s", row["title"], vid, describe_error(exc)
+                )
+            if failures_in_a_row == MAX_FAILURES_IN_A_ROW:
+                sync.stopped = f"{failures_in_a_row} failures in a row"
+                break
+            continue
+
+        failures_in_a_row = 0
         existing_ids.add(vid)
-        state.mark_added_to_playlist(vid, playlist_id)
-        added += 1
+        state.mark_added_to_playlist(vid, sync.playlist_id)
+        sync.added += 1
+        sync.left -= 1
         if logger:
             logger.info("Added '%s' (%s) to private playlist '%s'.", row["title"], vid, title)
         if sleep_seconds > 0:
             time.sleep(sleep_seconds)
 
-    return playlist_id, added, skipped
+    if sync.stopped and logger:
+        logger.warning("Adding stopped: %s, %d video(s) left.", sync.stopped, sync.left)
+    return sync
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1003,7 +1088,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     logger = get_logger()
+    try:
+        with single_run_lock(args.state_db):
+            return run_pipeline(args, logger)
+    except AlreadyRunningError as exc:
+        logger.error("Run not started: %s", exc)
+        print(exc)
+        return 1
 
+
+def run_pipeline(args: argparse.Namespace, logger: logging.Logger) -> int:
     try:
         api_key = os.environ.get("YT_API_KEY")
         if not api_key:
@@ -1031,6 +1125,18 @@ def main(argv: list[str] | None = None) -> int:
         denylist_ids = load_channel_list(args.denylist)
         youtube_read = build("youtube", "v3", developerKey=api_key)
 
+        # Judging can take over an hour, so find out now if the login no longer works.
+        youtube_write = None
+        if not args.dry_run:
+            credentials = get_youtube_credentials(
+                token_path=args.token_path,
+                interactive=args.interactive_auth,
+            )
+            youtube_write = build("youtube", "v3", credentials=credentials)
+
+        if backup_path := backup_state(args.state_db):
+            logger.info("Backed up the state database to %s", backup_path)
+
         # Stage 1: Coarse candidate fetch
         with PipelineState(args.state_db) as state:
             candidates, truncated_windows, unfinished_windows = fetch_search_candidates(
@@ -1047,6 +1153,7 @@ def main(argv: list[str] | None = None) -> int:
             youtube_read,
             allowlist_ids,
             window_start,
+            logger=logger,
         )
         for vid, src in allowlist_uploads.items():
             candidates.setdefault(vid, src)
@@ -1078,6 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
             target_end,
             min_duration=args.min_duration,
             max_duration=args.max_duration,
+            logger=logger,
         )
         logger.info(
             "Stage 2 kept %d videos inside %s and [%ds, %ds].",
@@ -1123,18 +1231,12 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info("Saved monthly CSV to %s", csv_path)
 
             playlist_url = ""
-            added = 0
-            skipped = 0
-            if not args.dry_run and stats["approved"] > 0:
-                credentials = get_youtube_credentials(
-                    token_path=args.token_path,
-                    interactive=args.interactive_auth,
-                )
-                youtube_write = build("youtube", "v3", credentials=credentials)
+            sync = PlaylistSync()
+            if youtube_write and stats["approved"] > 0:
                 description = (
                     f"{period_range}に公開された、日本企業・ブランドの公式CMを集めた再生リストです。"
                 )
-                playlist_id, added, skipped = sync_private_playlist(
+                sync = sync_private_playlist(
                     youtube_write,
                     results,
                     state,
@@ -1142,7 +1244,8 @@ def main(argv: list[str] | None = None) -> int:
                     description=description,
                     logger=logger,
                 )
-                playlist_url = f"https://www.youtube.com/playlist?list={playlist_id}"
+                if sync.playlist_id:
+                    playlist_url = f"https://www.youtube.com/playlist?list={sync.playlist_id}"
 
             md_path = ""
             if args.output_format in ("both", "md"):
@@ -1161,10 +1264,13 @@ def main(argv: list[str] | None = None) -> int:
                     "Denylisted": stats["denylisted"],
                     "Heuristic rejected": stats["heuristic_rejected"],
                     "AI text calls": stats["ai_text_calls"],
+                    "Not judged yet": stats["not_judged"],
                 }
                 if not args.dry_run and playlist_url:
-                    md_meta["Added to playlist"] = added
-                    md_meta["Skipped existing"] = skipped
+                    md_meta["Added to playlist"] = sync.added
+                    md_meta["Skipped existing"] = sync.skipped
+                    md_meta["Could not be added"] = sync.failed
+                    md_meta["Left to add"] = sync.left
                 md_path = write_videos_markdown(
                     results,
                     md_output_path,
@@ -1187,14 +1293,19 @@ def main(argv: list[str] | None = None) -> int:
         summary = (
             f"Month: {year_month} | Candidates: {searched_count} | Restored approvals: {restored_approvals} | Truncated windows: {truncated_windows} | Unfinished windows: {unfinished_windows} | In-range: {len(enriched)} | "
             f"Approved: {stats['approved']} | Review: {stats['review']} | Rejected: {stats['rejected']} | "
-            f"AI text calls: {stats['ai_text_calls']} | "
+            f"AI text calls: {stats['ai_text_calls']} | Not judged: {stats['not_judged']} | "
             f"Cached: {stats['cached']} | Allowlisted: {stats['allowlisted']} | "
             f"Heuristic rejected: {stats['heuristic_rejected']} | {outputs_desc}"
         )
         if args.dry_run:
             summary += " | Dry-run (playlist untouched)"
-        elif playlist_url:
-            summary += f" | Private playlist: {playlist_title} ({playlist_url}, added={added}, skipped={skipped})"
+        elif stats["approved"] > 0:
+            summary += (
+                f" | Playlist: {playlist_title} ({playlist_url or 'not reached'}, added={sync.added},"
+                f" skipped={sync.skipped}, failed={sync.failed}, left={sync.left})"
+            )
+            if sync.stopped:
+                summary += f" | Adding stopped: {sync.stopped}"
         else:
             summary += " | No approved videos to add to playlist"
 

@@ -110,12 +110,20 @@ embed_style = "thumbnail"
 
 影片較多的月份，LLM 判定可能超過一小時。
 
-> **注意：影片較多的月份需要分幾天才能全部加入播放清單。** YouTube API 預設每日配額為 10,000 單位，每加入一支影片需 50 單位，因此一天最多約可加入 190 支。達到上限時，管線會以配額錯誤（`quotaExceeded`）結束，這是正常現象。
+> **注意：影片較多的月份需要分幾天才能全部加入播放清單。** YouTube API 預設每日配額為 10,000 單位，每加入一支影片需 50 單位，因此一天最多約可加入 190 支。達到上限時，管線會停止加入影片，照常輸出報表，並在執行摘要顯示 `Adding stopped: daily quota reached` 與剩餘數量 `left=…`，這是正常現象。
 >
-> * 等配額重置後（台灣時間 16:00，美國日光節約時間期間為 15:00），每天重跑同一個月份一次，直到摘要顯示 `Unfinished windows: 0`、`added=…`、`skipped=…` 且沒有錯誤為止。
+> * 等配額重置後（台灣時間 16:00，美國日光節約時間期間為 15:00），每天重跑同一個月份一次，直到摘要顯示 `Unfinished windows: 0`、`Not judged: 0`、`failed=0` 與 `left=0` 為止。
 > * 已判定的影片不會重新判定，已加入的影片也不會重複加入，所以後續執行會快很多。
 > * YouTube 每次搜尋的結果會略有不同。先前已核准、但這次沒搜尋到的同月影片會自動補回，不會漏加。
-> * 因配額中斷時，CSV 已經輸出，但 Markdown 報表要等到完整執行成功後才會更新。
+
+#### 錯誤處理
+
+* YouTube 或網路發生暫時性錯誤時，會自動重試。
+* 個別影片無法加入播放清單時會略過（計入 `failed`），下次執行再試；連續失敗 5 次則停止加入。
+* 本機 LLM 無法判定某支影片時，該影片暫列 `review`，下次執行再判定；連續失敗 5 次則停止判定，但仍會加入已核准的影片。未判定的數量顯示於 `Not judged`。
+* 開始搜尋前會先確認 YouTube 登入是否有效（試跑除外）。同一時間只能執行一個月度管線。
+* 播放清單以 ID 記錄，因此可在 YouTube 上自由更改名稱。
+* 每天第一次執行前，`data/state.db` 會備份到 `data/backups/`，保留最新 7 份。還原時，請先確認管線沒有在執行，再以備份檔取代 `data/state.db`。
 
 ### 4. 將既有 CSV 轉為 Markdown 驗證文件
 
@@ -143,10 +151,14 @@ make save_year_month_japanese_cm_videos YEAR=2026 MONTH=11
 # 互動式選擇 CSV 匯入 YouTube 播放清單
 make import_csv_to_youtube_playlist
 
+# 執行測試（使用模擬的 YouTube 與 LLM 回應，不需要金鑰，也不消耗配額）
+make test
+
 # 載入 .env_yt_api 並開啟 virtualenv Python REPL
 make python
 ```
 
+* 抓取腳本最多搜尋 10 頁（約 500 支最新影片），並與月度管線共用每日 100 次的搜尋配額。
 * 抓取腳本的時間區間以 **UTC** 計算（月度管線則為 JST），結果存為專案根目錄下的 `<Unix 時間戳>.csv`。
 * 匯入腳本只會列出專案根目錄下的 `*.csv`，且每次執行都需重新授權（不使用 `.yt_token.json`）；新建播放清單時不會指定隱私狀態，請自行確認。
 
@@ -158,6 +170,7 @@ make python
 | `data/channel_allowlist.json` | 已知官方頻道白名單（支援字串 ID 或 `{ "channel_id", "name", "note" }`） | 是 |
 | `data/channel_denylist.json` | 已知側錄／搬運頻道黑名單 | 是 |
 | `data/state.db` | SQLite 增量狀態與快取（避免重複呼叫 LLM） | 否 |
+| `data/backups/` | `data/state.db` 的每日備份 | 否 |
 | `outputs/` | 月度管線輸出的 Markdown 與 CSV | 否 |
 | `.yt_token.json` | 本機 OAuth Token 快取 | 否 |
 | `japanese_cm_tube.log` | 各腳本共用的執行紀錄 | 否 |

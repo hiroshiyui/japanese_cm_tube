@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local LLM (llama.cpp llama-server) text classifier for distinguishing official Japanese brand CMs from reuploads."""
 
+import http.client
 import json
 import os
 import re
@@ -46,6 +47,10 @@ AIで制作されたことや、登場人物や物語が架空であるという
 - confidence：この判定にどれだけ確信があるか。0.0（推測）から 1.0（確実）まで。
 - reason：短い一文。
 """
+
+
+class LLMError(RuntimeError):
+    """The local LLM did not answer, or refused the request."""
 
 
 class TextClassification(BaseModel):
@@ -181,11 +186,12 @@ class LocalCMClassifier:
                 last_error = RuntimeError(f"HTTP {exc.code}: {detail}")
                 if exc.code < 500:
                     break
-            except OSError as exc:
+            # The last three mean an answer that was cut off or is not in the expected format.
+            except (OSError, http.client.HTTPException, ValueError, LookupError) as exc:
                 last_error = exc
             if attempt < self.max_retries:
                 time.sleep(2**attempt)
-        raise RuntimeError(
+        raise LLMError(
             f"Local LLM call to {self.base_url} failed ({last_error}). "
             "Is llama-server running? Start it with `make start_llm_server`."
         ) from last_error
