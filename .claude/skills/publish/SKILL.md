@@ -87,9 +87,9 @@ anything else, ask what was meant instead of guessing.
    Then wait for the pipeline's own completion notice.
 
 4. **Handle problems**
-   - **Quota exceeded**: stop and do not retry the same day. Verdicts are cached
-     and playlist updates skip existing videos, so running `/publish` again for
-     the same month after the reset continues where it stopped.
+   - **Quota exceeded**: the pipeline stops searching or adding, still writes its
+     reports, and ends normally. Do not run it again the same day. Running
+     `/publish` again for the same month after the reset continues where it stopped.
    - Hitting the quota while adding videos is expected for a busy month: only
      about 190 videos fit in a day. Get the progress with the query below, then
      tell the user how many are left, about how many more days that takes, and
@@ -98,6 +98,13 @@ anything else, ask what was meant instead of guessing.
      ```bash
      sqlite3 "file:data/state.db?mode=ro" "select count(*) approved, count(playlist_id) added from videos where decision='approved' and substr(datetime(replace(published_at,' UTC',''),'+9 hours'),1,7)='YYYY-MM'"
      ```
+   - **`Not judged` above `0`**: either the run reached `max_ai_calls`, or the LLM
+     failed (`Judging stopped` or `not judged` in the log). The next run judges
+     those videos; if the LLM failed, find out why before running again.
+   - **`failed` above `0`**: YouTube refused those videos. The next run tries them
+     again. If the same video keeps failing, tell the user its link and the reason
+     from the `Could not add` line in the log.
+   - **Another run is still active**: do not stop it. Check `/show-progress`.
    - **Other errors**: report the exact message with keys removed. Do not delete
      `data/state.db`, change `config.toml`, or modify code to get past an error.
 
@@ -110,9 +117,7 @@ anything else, ask what was meant instead of guessing.
    - Month, playlist title and link, videos added and already present, and the
      approved, review, and rejected counts, all from the pipeline's summary line.
    - If `Unfinished windows` is above `0`, the daily searches ran out. The month is
-     not complete: give the command and time for the next run. A run that also hits
-     the quota while adding videos prints no summary line; look for
-     `Search quota used up` in the log instead.
+     not complete: give the command and time for the next run.
    - Warn if `Truncated windows` is above `0`: some videos were missed, and a
      smaller `window_days` in `config.toml` fixes it.
    - Give the command to check the result:

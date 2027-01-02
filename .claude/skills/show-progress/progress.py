@@ -84,6 +84,12 @@ def main() -> int:
         for m in messages:
             if unfinished := re.match(r"Search quota used up: (\d+) window", m):
                 print(f"Search incomplete: {unfinished[1]} window(s) left for after the next quota reset")
+            if m.startswith(("Adding stopped:", "Judging stopped:")):
+                print(m)
+        refused = sum(m.startswith("Could not add '") for m in messages)
+        not_judged = sum(m.startswith("Video ") and " not judged: " in m for m in messages)
+        if refused or not_judged:
+            print(f"Problems: {refused} video(s) could not be added, {not_judged} failed in the LLM")
         for m in messages:
             if m.startswith("Stage "):
                 print(f"  {m}")
