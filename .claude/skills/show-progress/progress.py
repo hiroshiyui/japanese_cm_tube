@@ -82,6 +82,9 @@ def main() -> int:
             stage = f"ended unexpectedly while {stage}"
         print(f"Stage: {stage}")
         for m in messages:
+            if unfinished := re.match(r"Search quota used up: (\d+) window", m):
+                print(f"Search incomplete: {unfinished[1]} window(s) left for after the next quota reset")
+        for m in messages:
             if m.startswith("Stage "):
                 print(f"  {m}")
         if summary:

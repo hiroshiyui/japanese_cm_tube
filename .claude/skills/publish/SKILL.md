@@ -35,11 +35,14 @@ anything else, ask what was meant instead of guessing.
      ```
 
      If it fails, stop and ask the user to run `! make auth_youtube`.
-   - A full month takes about 40-60 of the 100 daily searches. The quota
+   - A busy month can need more than the 100 daily searches (December 2026: up to
+     about 133). Finished search windows are saved for 7 days, so the next run
+     continues with the rest. The quota
      resets at midnight US Pacific time; get that moment in local time with
      `date -d 'TZ="America/Los_Angeles" today 00:00'`. Add up the `page(s)`
-     numbers of later `Search window` lines in `japanese_cm_tube.log`. If fewer
-     than 60 searches seem to be left, say so and ask whether to continue.
+     numbers of later `Search window` lines in `japanese_cm_tube.log`. If hardly
+     any searches seem to be left, say so: the run can still judge and add the
+     videos already found, but the search continues only after the reset.
 
 2. **Make sure the local LLM is running** (skip this if `skip_ai = true`)
    - Check `curl -sf http://127.0.0.1:8080/health`, or the `LLM_BASE_URL` host if
@@ -106,6 +109,10 @@ anything else, ask what was meant instead of guessing.
    - Whether the month is complete or needs more runs on later days.
    - Month, playlist title and link, videos added and already present, and the
      approved, review, and rejected counts, all from the pipeline's summary line.
+   - If `Unfinished windows` is above `0`, the daily searches ran out. The month is
+     not complete: give the command and time for the next run. A run that also hits
+     the quota while adding videos prints no summary line; look for
+     `Search quota used up` in the log instead.
    - Warn if `Truncated windows` is above `0`: some videos were missed, and a
      smaller `window_days` in `config.toml` fixes it.
    - Give the command to check the result:

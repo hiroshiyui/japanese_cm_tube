@@ -100,6 +100,58 @@ class PipelineState:
             )
             """
         )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS search_windows (
+                query TEXT,
+                window_start TEXT,
+                window_end TEXT,
+                max_pages INTEGER,
+                truncated INTEGER,
+                video_ids TEXT,
+                fetched_at TEXT,
+                PRIMARY KEY (query, window_start, window_end)
+            )
+            """
+        )
+        self.conn.commit()
+
+    def get_search_window(
+        self, query: str, window_start: str, window_end: str, max_pages: int, fetched_since: str
+    ) -> tuple[list[str], bool] | None:
+        """Return (video IDs, whether results were cut off) of a saved search, or None.
+
+        A search that was cut off at a lower page limit than max_pages does not count.
+        """
+        row = self.conn.execute(
+            "SELECT video_ids, truncated FROM search_windows"
+            " WHERE query = ? AND window_start = ? AND window_end = ? AND fetched_at >= ?"
+            " AND (truncated = 0 OR max_pages >= ?)",
+            (query, window_start, window_end, fetched_since, max_pages),
+        ).fetchone()
+        return (json.loads(row[0]), bool(row[1])) if row else None
+
+    def save_search_window(
+        self,
+        query: str,
+        window_start: str,
+        window_end: str,
+        max_pages: int,
+        truncated: bool,
+        video_ids: list[str],
+    ) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO search_windows VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                query,
+                window_start,
+                window_end,
+                max_pages,
+                int(truncated),
+                json.dumps(video_ids),
+                _utc_now_iso(),
+            ),
+        )
         self.conn.commit()
 
     def get_approved_video_ids(self, published_from: str, published_before: str) -> list[str]:

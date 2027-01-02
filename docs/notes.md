@@ -42,6 +42,7 @@
 1. **Stage 1 — 粗篩抓取（YouTube Data API v3）**
     * 目標區間預設為**上一個日曆月（JST）**，可透過 `--month YYYY-MM` 指定。
     * `search.list` 預設查詢 `--query "CM|TVCM|WebCM -総集編 -まとめ -CM集"`，帶入 `relevanceLanguage=ja`、`regionCode=JP`、`type=video`、`videoDuration=short`、`order=date`、`maxResults=50`，並加 `--buffer-days 1` 緩衝；目標區間以 `--window-days 4` 切成多段分別搜尋，每段最多抓取 `--max-pages 10` 頁。
+    * 每秒最多搜尋一次，以避開每分鐘的次數限制。完成的時段存入 `data/state.db` 的 `search_windows` 資料表，7 天內重跑時沿用；尚未結束的時段不儲存，因為之後還會有新影片。每日搜尋配額用盡時，先處理已找到的影片，下次執行再接續其餘時段。
     * 同時透過低配額的 `channels.list` + `playlistItems.list` 追蹤白名單頻道的 `uploads` 播放清單（每頻道最多 2 頁、約 100 支最新影片），並以 `video_id` 合併去重。
 2. **Stage 2 — 批次補齊與前置篩選**
     * 以每批 50 筆呼叫 `videos.list`（`snippet,statistics,contentDetails`）與 `channels.list`（`snippet`）。

@@ -65,6 +65,12 @@ DEFAULT_QUERY = "CM|TVCM|WebCM -総集編 -まとめ -CM集"
 DEFAULT_OUTPUT_DIR = "outputs"
 DEFAULT_CONFIG_PATH = "config.toml"
 DEFAULT_PLAYLIST_PREFIX = "日本の公式CM集"
+# About 100 searches within 35 seconds were refused, so send at most one per second.
+SEARCH_INTERVAL_SECONDS = 1.0
+SEARCH_RATE_LIMIT_WAIT_SECONDS = 65
+SEARCH_RATE_LIMIT_RETRIES = 2
+# How long saved search results are used instead of searching again.
+SEARCH_REUSE_DAYS = 7
 # Options that only make sense for a single run, so the config file may not set them.
 CLI_ONLY_OPTIONS = {"help", "config", "month", "dry_run", "interactive_auth", "playlist_title"}
 YEAR_MONTH_PATTERN = re.compile(r"^(?P<year>\d{4})-(?P<month>\d{1,2})$")
@@ -237,65 +243,131 @@ def split_window(
     return windows
 
 
+def is_quota_error(exc: HttpError) -> bool:
+    """Return True if YouTube refused a request because a quota or rate limit was reached."""
+    return exc.resp.status in (403, 429) and any(
+        reason in str(exc) for reason in ("quotaExceeded", "rateLimitExceeded", "dailyLimitExceeded")
+    )
+
+
+def execute_search(request, logger=None) -> dict[str, Any]:
+    """Run one search.list request, staying under the limit of searches per minute."""
+    for attempt in range(SEARCH_RATE_LIMIT_RETRIES + 1):
+        time.sleep(SEARCH_INTERVAL_SECONDS)
+        try:
+            return request.execute()
+        except HttpError as exc:
+            per_minute = is_quota_error(exc) and "per minute" in str(exc)
+            if not per_minute or attempt == SEARCH_RATE_LIMIT_RETRIES:
+                raise
+            if logger:
+                logger.warning(
+                    "Too many searches per minute; trying again in %d seconds.",
+                    SEARCH_RATE_LIMIT_WAIT_SECONDS,
+                )
+            time.sleep(SEARCH_RATE_LIMIT_WAIT_SECONDS)
+    raise AssertionError("unreachable")
+
+
 def fetch_search_candidates(
     youtube,
     query: str,
     window_start: datetime,
     window_end: datetime,
+    state: PipelineState,
     max_pages: int = 10,
     window_days: int = 4,
     logger=None,
-) -> tuple[dict[str, str], int]:
+) -> tuple[dict[str, str], int, int]:
     """Fetch candidate video IDs from search.list, one short time window at a time.
 
     Results are newest first, so a single search over a busy month runs out of
-    pages before reaching its first days. Returns ({video_id: 'search'}, number
-    of windows that still had results left after max_pages).
+    pages before reaching its first days.
+
+    A busy month can need more searches than one day allows. Each finished window is
+    saved, and when the quota runs out the search stops with what it has, so running
+    the same month again on the next day continues with the remaining windows.
+
+    Returns ({video_id: 'search'}, number of windows that still had results left
+    after max_pages, number of windows not finished because of the quota).
     """
     candidates: dict[str, str] = {}
     truncated = 0
+    unfinished = 0
+    now = datetime.now(timezone.utc)
+    fetched_since = _to_rfc3339(now - timedelta(days=SEARCH_REUSE_DAYS))
+
     for start, end in split_window(window_start, window_end, window_days):
-        page_token: str | None = None
-        pages = 0
-        while pages < max_pages:
-            response = (
-                youtube.search()
-                .list(
-                    part="snippet",
-                    type="video",
-                    q=query,
-                    relevanceLanguage="ja",
-                    regionCode="JP",
-                    videoDuration="short",
-                    order="date",
-                    publishedAfter=_to_rfc3339(start),
-                    publishedBefore=_to_rfc3339(end),
-                    maxResults=50,
-                    pageToken=page_token,
+        window = (_to_rfc3339(start), _to_rfc3339(end))
+        saved = state.get_search_window(query, *window, max_pages, fetched_since)
+        if saved:
+            video_ids, cut_off = saved
+            outcome = "saved results" + (" (page limit reached, older videos missed)" if cut_off else "")
+        elif unfinished:
+            unfinished += 1
+            continue
+        else:
+            video_ids = []
+            cut_off = False
+            page_token: str | None = None
+            pages = 0
+            try:
+                while pages < max_pages:
+                    response = execute_search(
+                        youtube.search().list(
+                            part="snippet",
+                            type="video",
+                            q=query,
+                            relevanceLanguage="ja",
+                            regionCode="JP",
+                            videoDuration="short",
+                            order="date",
+                            publishedAfter=window[0],
+                            publishedBefore=window[1],
+                            maxResults=50,
+                            pageToken=page_token,
+                        ),
+                        logger=logger,
+                    )
+                    pages += 1
+                    for item in response.get("items", []):
+                        vid = item.get("id", {}).get("videoId")
+                        if vid:
+                            video_ids.append(vid)
+                    page_token = response.get("nextPageToken")
+                    if not page_token:
+                        break
+                cut_off = bool(page_token)
+                outcome = f"{pages} page(s)" + (
+                    " (page limit reached, older videos missed)" if cut_off else ""
                 )
-                .execute()
-            )
-            pages += 1
-            for item in response.get("items", []):
-                vid = item.get("id", {}).get("videoId")
-                if vid:
-                    candidates.setdefault(vid, "search")
-            page_token = response.get("nextPageToken")
-            if not page_token:
-                break
-        if page_token:
-            truncated += 1
+                # New videos can still appear in a window that has not ended yet.
+                if end <= now:
+                    state.save_search_window(query, *window, max_pages, cut_off, video_ids)
+            except HttpError as exc:
+                if not is_quota_error(exc):
+                    raise
+                unfinished += 1
+                outcome = f"{pages} page(s) (search quota used up, window not finished)"
+
+        for vid in video_ids:
+            candidates.setdefault(vid, "search")
+        truncated += cut_off
         if logger:
             logger.log(
-                logging.WARNING if page_token else logging.INFO,
-                "Search window %s .. %s: %d page(s)%s, %d candidates so far.",
-                _to_rfc3339(start),
-                _to_rfc3339(end),
-                pages,
-                " (page limit reached, older videos missed)" if page_token else "",
+                logging.WARNING if cut_off or "not finished" in outcome else logging.INFO,
+                "Search window %s .. %s: %s, %d candidates so far.",
+                *window,
+                outcome,
                 len(candidates),
             )
-    return candidates, truncated
+    if unfinished and logger:
+        logger.warning(
+            "Search quota used up: %d window(s) not finished. Continuing with the videos found;"
+            " run the same month again after the quota resets to search the rest.",
+            unfinished,
+        )
+    return candidates, truncated, unfinished
 
 
 def fetch_allowlist_upload_candidates(
@@ -960,15 +1032,17 @@ def main(argv: list[str] | None = None) -> int:
         youtube_read = build("youtube", "v3", developerKey=api_key)
 
         # Stage 1: Coarse candidate fetch
-        candidates, truncated_windows = fetch_search_candidates(
-            youtube_read,
-            args.query,
-            window_start,
-            window_end,
-            max_pages=args.max_pages,
-            window_days=args.window_days,
-            logger=logger,
-        )
+        with PipelineState(args.state_db) as state:
+            candidates, truncated_windows, unfinished_windows = fetch_search_candidates(
+                youtube_read,
+                args.query,
+                window_start,
+                window_end,
+                state,
+                max_pages=args.max_pages,
+                window_days=args.window_days,
+                logger=logger,
+            )
         allowlist_uploads = fetch_allowlist_upload_candidates(
             youtube_read,
             allowlist_ids,
@@ -1079,6 +1153,7 @@ def main(argv: list[str] | None = None) -> int:
                     "Candidates fetched": searched_count,
                     "Restored saved approvals": restored_approvals,
                     "Truncated search windows": truncated_windows,
+                    "Unfinished search windows": unfinished_windows,
                     "Allowlist uploads": len(allowlist_uploads),
                     "In-range videos": len(enriched),
                     "Cached": stats["cached"],
@@ -1110,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
             if label
         )
         summary = (
-            f"Month: {year_month} | Candidates: {searched_count} | Restored approvals: {restored_approvals} | Truncated windows: {truncated_windows} | In-range: {len(enriched)} | "
+            f"Month: {year_month} | Candidates: {searched_count} | Restored approvals: {restored_approvals} | Truncated windows: {truncated_windows} | Unfinished windows: {unfinished_windows} | In-range: {len(enriched)} | "
             f"Approved: {stats['approved']} | Review: {stats['review']} | Rejected: {stats['rejected']} | "
             f"AI text calls: {stats['ai_text_calls']} | "
             f"Cached: {stats['cached']} | Allowlisted: {stats['allowlisted']} | "
